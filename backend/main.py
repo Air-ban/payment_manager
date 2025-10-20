@@ -14,8 +14,8 @@ import os
 import uuid
 
 from database import get_db
-from models import User, SalaryRecord, Project, Department, SystemSettings, Role, EmployeeLevelRate
-from schemas import UserCreate, UserResponse, ProjectCreate, ProjectResponse, SalaryRecordResponse, DepartmentCreate, DepartmentResponse, SystemSettingsResponse, EmployeeLevelRateResponse, EmployeeLevelRateUpdate
+from models import User, SalaryRecord, Project, Department, SystemSettings, Role, EmployeeLevelRate, UploadedFile, CustomerTaskRecord
+from schemas import UserCreate, UserResponse, ProjectCreate, ProjectResponse, SalaryRecordResponse, DepartmentCreate, DepartmentResponse, SystemSettingsResponse, EmployeeLevelRateResponse, EmployeeLevelRateUpdate, UploadedFileResponse, CustomerTaskRecordResponse, FileUploadResponse
 from auth import authenticate_user, create_access_token, get_current_user, get_password_hash
 from utils import parse_excel_data
 
@@ -1206,6 +1206,284 @@ async def init_employee_level_rates(
     
     db.commit()
     return {"message": "人员等级单价初始化成功"}
+
+# 客户数据上传和解析相关API
+@app.post("/upload-customer-data", response_model=FileUploadResponse)
+async def upload_customer_data(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """上传并解析客户数据Excel文件"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="只有管理员或负责人可以上传数据")
+
+    if not file.filename.endswith(('.xlsx', '.xls')):
+        raise HTTPException(status_code=400, detail="只支持Excel文件格式")
+
+    try:
+        # 创建上传目录
+        upload_dir = "uploads"
+        if not os.path.exists(upload_dir):
+            os.makedirs(upload_dir)
+
+        # 生成唯一文件名
+        file_extension = os.path.splitext(file.filename)[1]
+        unique_filename = f"{uuid.uuid4()}{file_extension}"
+        file_path = os.path.join(upload_dir, unique_filename)
+
+        # 保存文件
+        with open(file_path, "wb") as buffer:
+            content = await file.read()
+            buffer.write(content)
+
+        # 创建文件记录
+        uploaded_file = UploadedFile(
+            filename=unique_filename,
+            original_filename=file.filename,
+            file_path=file_path,
+            file_size=len(content),
+            uploader_id=current_user.id
+        )
+        db.add(uploaded_file)
+        db.commit()
+        db.refresh(uploaded_file)
+
+        # 解析Excel文件
+        try:
+            print(f"Reading Excel file: {file_path}")
+            df = pd.read_excel(file_path, sheet_name=0, engine='openpyxl')
+            print(f"Excel columns found: {list(df.columns)}")
+            print(f"Excel shape: {df.shape}")
+
+            # 检查必要的列
+            required_columns = ['任务编码', '项目ID', '产线名称', '样本数', '角色名称']
+            missing_columns = [col for col in required_columns if col not in df.columns]
+            print(f"Missing columns: {missing_columns}")
+            if missing_columns:
+                raise HTTPException(status_code=400, detail=f"Excel文件缺少必要的列: {missing_columns}")
+
+            # 处理数据
+            record_count = 0
+            print(f"Processing {len(df)} rows...")
+            for index, row in df.iterrows():
+                if index % 1000 == 0:  # 每处理1000行打印一次进度
+                    print(f"Processing row {index + 1}/{len(df)}")
+
+                if pd.isna(row['任务编码']) or pd.isna(row['项目ID']):
+                    continue  # 跳过空行
+
+                # 辅助函数：安全转换整数值
+                def safe_int(value, default=0):
+                    if pd.isna(value) or value == '' or value == '-':
+                        return default
+                    try:
+                        return int(float(value))  # 先转为float再转为int，处理小数形式的数字
+                    except (ValueError, TypeError):
+                        return default
+
+                # 辅助函数：安全转换浮点数值
+                def safe_float(value, default=0.0):
+                    if pd.isna(value) or value == '' or value == '-':
+                        return default
+                    try:
+                        return float(value)
+                    except (ValueError, TypeError):
+                        return default
+
+                # 辅助函数：安全转换字符串
+                def safe_str(value, default=''):
+                    if pd.isna(value) or value == '' or value == '-':
+                        return default
+                    return str(value)
+
+                # 创建任务记录
+                task_record = CustomerTaskRecord(
+                    task_code=safe_str(row['任务编码']),
+                    project_id=safe_str(row['项目ID']),
+                    production_line=safe_str(row['产线名称']),
+                    sample_count=safe_int(row['样本数']),
+                    role_name=safe_str(row['角色名称']),
+                    invalid_sample_count=safe_int(row.get('无效样本数', 0)),
+                    no_object_sample_count=safe_int(row.get('无对象样本数', 0)),
+                    point_elements=safe_int(row.get('点要素数', 0)),
+                    line_elements=safe_int(row.get('线要素数', 0)),
+                    line_length=safe_float(row.get('线长度', 0)),
+                    box_elements=safe_int(row.get('框要素数', 0)),
+                    face_elements=safe_int(row.get('面要素数', 0)),
+                    relation_elements=safe_int(row.get('关系要素数', 0)),
+                    global_attribute_elements=safe_int(row.get('全图属性要素数', 0)),
+                    classification_attribute_elements=safe_int(row.get('分类属性要素数', 0)),
+                    rotation_rectangle_count=safe_int(row.get('旋转矩形要素数', 0)),
+                    box_3d_count=safe_int(row.get('3D框要素数', 0)),
+                    line_3d_shape_points=safe_int(row.get('3D线形状点个数', 0)),
+                    line_3d_elements=safe_int(row.get('3D线要素', 0)),
+                    line_3d_length=safe_float(row.get('3D线长度', 0)),
+                    polygon_3d_shape_points=safe_int(row.get('3D多边形形状点个数', 0)),
+                    polygon_3d_elements=safe_int(row.get('3D多边形要素', 0)),
+                    polygon_3d_perimeter=safe_float(row.get('3D多变形周长', 0)),
+                    work_hours=safe_float(row.get('作业工时', 0)),
+                    qc_hours=safe_float(row.get('质检工时', 0)),
+                    worker=safe_str(row.get('作业员', '')),
+                    upload_file_id=uploaded_file.id
+                )
+                db.add(task_record)
+                record_count += 1
+
+            # 更新文件记录
+            uploaded_file.processed = True
+            uploaded_file.processed_time = datetime.now()
+            uploaded_file.record_count = record_count
+            db.commit()
+
+            return FileUploadResponse(
+                success=True,
+                message=f"成功上传并解析 {record_count} 条记录",
+                file_id=uploaded_file.id,
+                records_count=record_count
+            )
+
+        except Exception as e:
+            # 如果解析失败，删除已上传的文件
+            if os.path.exists(file_path):
+                os.remove(file_path)
+            db.delete(uploaded_file)
+            db.commit()
+            import traceback
+            error_detail = f"Excel文件解析失败: {str(e)}\n{traceback.format_exc()}"
+            print(f"Upload error: {error_detail}")  # 添加控制台日志
+            raise HTTPException(status_code=400, detail=error_detail)
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"文件上传失败: {str(e)}")
+
+@app.get("/uploaded-files", response_model=List[UploadedFileResponse])
+async def get_uploaded_files(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取已上传文件列表"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="权限不足")
+
+    files = db.query(UploadedFile).order_by(UploadedFile.upload_time.desc()).all()
+    return files
+
+@app.get("/customer-task-records", response_model=List[CustomerTaskRecordResponse])
+async def get_customer_task_records(
+    file_id: Optional[int] = None,
+    project_id: Optional[str] = None,
+    production_line: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取客户任务记录"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="权限不足")
+
+    query = db.query(CustomerTaskRecord)
+
+    if file_id:
+        query = query.filter(CustomerTaskRecord.upload_file_id == file_id)
+    if project_id:
+        query = query.filter(CustomerTaskRecord.project_id == project_id)
+    if production_line:
+        query = query.filter(CustomerTaskRecord.production_line.contains(production_line))
+
+    records = query.order_by(CustomerTaskRecord.created_at.desc()).offset(skip).limit(limit).all()
+    return records
+
+@app.get("/customer-task-records/stats")
+async def get_customer_task_stats(
+    file_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取客户任务统计数据"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="权限不足")
+
+    query = db.query(CustomerTaskRecord)
+    if file_id:
+        query = query.filter(CustomerTaskRecord.upload_file_id == file_id)
+
+    # 基本统计
+    total_records = query.count()
+    total_samples = query.with_entities(func.sum(CustomerTaskRecord.sample_count)).scalar() or 0
+    total_work_hours = query.with_entities(func.sum(CustomerTaskRecord.work_hours)).scalar() or 0
+    total_qc_hours = query.with_entities(func.sum(CustomerTaskRecord.qc_hours)).scalar() or 0
+
+    # 按产线分组统计
+    production_line_stats = db.query(
+        CustomerTaskRecord.production_line,
+        func.count(CustomerTaskRecord.id).label('record_count'),
+        func.sum(CustomerTaskRecord.sample_count).label('total_samples'),
+        func.sum(CustomerTaskRecord.work_hours).label('total_hours')
+    ).filter(
+        CustomerTaskRecord.upload_file_id == file_id if file_id else True
+    ).group_by(CustomerTaskRecord.production_line).all()
+
+    # 按角色分组统计
+    role_stats = db.query(
+        CustomerTaskRecord.role_name,
+        func.count(CustomerTaskRecord.id).label('record_count'),
+        func.sum(CustomerTaskRecord.sample_count).label('total_samples')
+    ).filter(
+        CustomerTaskRecord.upload_file_id == file_id if file_id else True
+    ).group_by(CustomerTaskRecord.role_name).all()
+
+    return {
+        "total_records": total_records,
+        "total_samples": total_samples,
+        "total_work_hours": total_work_hours,
+        "total_qc_hours": total_qc_hours,
+        "production_line_stats": [
+            {
+                "production_line": stat.production_line,
+                "record_count": stat.record_count,
+                "total_samples": stat.total_samples or 0,
+                "total_hours": stat.total_hours or 0
+            } for stat in production_line_stats
+        ],
+        "role_stats": [
+            {
+                "role_name": stat.role_name,
+                "record_count": stat.record_count,
+                "total_samples": stat.total_samples or 0
+            } for stat in role_stats
+        ]
+    }
+
+@app.delete("/uploaded-files/{file_id}")
+async def delete_uploaded_file(
+    file_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """删除上传的文件及其相关数据"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以删除文件")
+
+    uploaded_file = db.query(UploadedFile).filter(UploadedFile.id == file_id).first()
+    if not uploaded_file:
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    try:
+        # 删除文件系统中的文件
+        if os.path.exists(uploaded_file.file_path):
+            os.remove(uploaded_file.file_path)
+
+        # 删除数据库中的相关记录（由于外键约束，会级联删除）
+        db.delete(uploaded_file)
+        db.commit()
+
+        return {"message": "文件及相关数据删除成功"}
+
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"删除失败: {str(e)}")
 
 if __name__ == "__main__":
     import uvicorn

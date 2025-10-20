@@ -77,7 +77,7 @@ class Project(Base):
 
 class SalaryRecord(Base):
     __tablename__ = "salary_records"
-    
+
     id = Column(Integer, primary_key=True, index=True)
     period = Column(String, index=True)  # 结算周期
     department = Column(String, index=True)  # 部门
@@ -99,3 +99,58 @@ class SalaryRecord(Base):
     final_salary = Column(Float)  # 最终薪资
     calculation_status = Column(String, default='completed')  # 计算状态: completed, pending
     created_at = Column(DateTime, default=datetime.now)
+
+class CustomerTaskRecord(Base):
+    __tablename__ = "customer_task_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    task_code = Column(String, index=True)  # 任务编码
+    project_id = Column(String, index=True)  # 项目ID
+    production_line = Column(String)  # 产线名称
+    sample_count = Column(Integer)  # 样本数
+    role_name = Column(String)  # 角色名称
+    invalid_sample_count = Column(Integer, default=0)  # 无效样本数
+    no_object_sample_count = Column(Integer, default=0)  # 无对象样本数
+    point_elements = Column(Integer, default=0)  # 点要素数
+    line_elements = Column(Integer, default=0)  # 线要素数
+    line_length = Column(Float, default=0)  # 线长度
+    box_elements = Column(Integer, default=0)  # 框要素数
+    face_elements = Column(Integer, default=0)  # 面要素数
+    relation_elements = Column(Integer, default=0)  # 关系要素数
+    global_attribute_elements = Column(Integer, default=0)  # 全图属性要素数
+    classification_attribute_elements = Column(Integer, default=0)  # 分类属性要素数
+    rotation_rectangle_count = Column(Integer, default=0)  # 旋转矩形要素数
+    box_3d_count = Column(Integer, default=0)  # 3D框要素数
+    line_3d_shape_points = Column(Integer, default=0)  # 3D线形状点个数
+    line_3d_elements = Column(Integer, default=0)  # 3D线要素
+    line_3d_length = Column(Float, default=0)  # 3D线长度
+    polygon_3d_shape_points = Column(Integer, default=0)  # 3D多边形形状点个数
+    polygon_3d_elements = Column(Integer, default=0)  # 3D多边形要素
+    polygon_3d_perimeter = Column(Float, default=0)  # 3D多变形周长
+    work_hours = Column(Float, default=0)  # 作业工时
+    qc_hours = Column(Float, default=0)  # 质检工时
+    worker = Column(String)  # 作业员
+    upload_file_id = Column(Integer, ForeignKey("uploaded_files.id"))  # 关联上传的文件
+    created_at = Column(DateTime, default=datetime.now)
+
+    # 关联上传文件
+    uploaded_file = relationship("UploadedFile", back_populates="task_records")
+
+class UploadedFile(Base):
+    __tablename__ = "uploaded_files"
+
+    id = Column(Integer, primary_key=True, index=True)
+    filename = Column(String)  # 文件名
+    original_filename = Column(String)  # 原始文件名
+    file_path = Column(String)  # 文件路径
+    file_size = Column(Integer)  # 文件大小
+    upload_time = Column(DateTime, default=datetime.now)  # 上传时间
+    uploader_id = Column(Integer, ForeignKey("users.id"))  # 上传者
+    processed = Column(Boolean, default=False)  # 是否已处理
+    processed_time = Column(DateTime, nullable=True)  # 处理时间
+    record_count = Column(Integer, default=0)  # 记录数量
+
+    # 关联上传者
+    uploader = relationship("User")
+    # 关联任务记录
+    task_records = relationship("CustomerTaskRecord", back_populates="uploaded_file")

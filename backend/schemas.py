@@ -96,3 +96,57 @@ class SalaryRecordResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+class UploadedFileResponse(BaseModel):
+    id: int
+    filename: str
+    original_filename: str
+    file_size: int
+    upload_time: datetime
+    uploader_id: int
+    processed: bool
+    processed_time: Optional[datetime] = None
+    record_count: int
+
+    class Config:
+        from_attributes = True
+
+class CustomerTaskRecordResponse(BaseModel):
+    id: int
+    task_code: str
+    project_id: str
+    production_line: str
+    sample_count: int
+    role_name: str
+    invalid_sample_count: int = 0
+    no_object_sample_count: int = 0
+    point_elements: int = 0
+    line_elements: int = 0
+    line_length: float = 0
+    box_elements: int = 0
+    face_elements: int = 0
+    relation_elements: int = 0
+    global_attribute_elements: int = 0
+    classification_attribute_elements: int = 0
+    rotation_rectangle_count: int = 0
+    box_3d_count: int = 0
+    line_3d_shape_points: int = 0
+    line_3d_elements: int = 0
+    line_3d_length: float = 0
+    polygon_3d_shape_points: int = 0
+    polygon_3d_elements: int = 0
+    polygon_3d_perimeter: float = 0
+    work_hours: float = 0
+    qc_hours: float = 0
+    worker: str
+    upload_file_id: int
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+class FileUploadResponse(BaseModel):
+    success: bool
+    message: str
+    file_id: Optional[int] = None
+    records_count: Optional[int] = None

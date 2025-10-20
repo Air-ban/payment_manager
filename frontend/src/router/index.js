@@ -68,6 +68,12 @@ const routes = [
     meta: { requiresAuth: true, requiresAdmin: true }
   },
   {
+    path: '/customer-data',
+    name: 'CustomerData',
+    component: () => import('../views/CustomerData.vue'),
+    meta: { requiresAuth: true, requiresLeader: true }
+  },
+  {
     path: '/',
     redirect: '/login'
   }
