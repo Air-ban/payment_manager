@@ -2,7 +2,7 @@ CLAUDE.md
 # Database files
 *.db
 salary.db
-
+test/
 # Python
 __pycache__/
 *.py[cod]
