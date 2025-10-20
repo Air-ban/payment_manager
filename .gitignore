@@ -3,6 +3,7 @@ CLAUDE.md
 *.db
 salary.db
 test/
+backend/uploads
 # Python
 __pycache__/
 *.py[cod]

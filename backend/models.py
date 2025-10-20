@@ -130,6 +130,7 @@ class CustomerTaskRecord(Base):
     work_hours = Column(Float, default=0)  # 作业工时
     qc_hours = Column(Float, default=0)  # 质检工时
     worker = Column(String)  # 作业员
+    acceptance_pass_count = Column(Integer, default=0)  # 验收通过次数
     upload_file_id = Column(Integer, ForeignKey("uploaded_files.id"))  # 关联上传的文件
     created_at = Column(DateTime, default=datetime.now)
 

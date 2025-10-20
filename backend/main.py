@@ -446,6 +446,40 @@ async def update_project(
     db.refresh(db_project)
     return db_project
 
+@app.delete("/projects/batch")
+async def batch_delete_projects(
+    project_ids: List[int],
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """批量删除项目"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以删除项目")
+
+    if not project_ids:
+        raise HTTPException(status_code=400, detail="请提供要删除的项目ID列表")
+
+    # 查找要删除的项目
+    projects_to_delete = db.query(Project).filter(Project.id.in_(project_ids)).all()
+
+    if not projects_to_delete:
+        raise HTTPException(status_code=404, detail="未找到要删除的项目")
+
+    # 获取删除的项目名称用于返回信息
+    deleted_projects = [f"{p.first_level_project}-{p.work_item_name}" for p in projects_to_delete]
+
+    # 批量删除
+    for project in projects_to_delete:
+        db.delete(project)
+
+    db.commit()
+
+    return {
+        "message": f"成功删除 {len(projects_to_delete)} 个项目",
+        "deleted_count": len(projects_to_delete),
+        "deleted_projects": deleted_projects
+    }
+
 @app.delete("/projects/{project_id}")
 async def delete_project(
     project_id: int,
@@ -455,14 +489,14 @@ async def delete_project(
     """删除项目"""
     if current_user.role != Role.ADMIN:
         raise HTTPException(status_code=403, detail="只有管理员可以删除项目")
-    
+
     db_project = db.query(Project).filter(Project.id == project_id).first()
     if not db_project:
         raise HTTPException(status_code=404, detail="项目不存在")
-    
+
     db.delete(db_project)
     db.commit()
-    
+
     return {"message": "项目删除成功"}
 
 @app.get("/final-summary")
@@ -1325,6 +1359,7 @@ async def upload_customer_data(
                     work_hours=safe_float(row.get('作业工时', 0)),
                     qc_hours=safe_float(row.get('质检工时', 0)),
                     worker=safe_str(row.get('作业员', '')),
+                    acceptance_pass_count=safe_int(row.get('验收通过次数', 0)),
                     upload_file_id=uploaded_file.id
                 )
                 db.add(task_record)
@@ -1369,11 +1404,14 @@ async def get_uploaded_files(
     files = db.query(UploadedFile).order_by(UploadedFile.upload_time.desc()).all()
     return files
 
-@app.get("/customer-task-records", response_model=List[CustomerTaskRecordResponse])
+@app.get("/customer-task-records")
 async def get_customer_task_records(
     file_id: Optional[int] = None,
+    task_code: Optional[str] = None,
     project_id: Optional[str] = None,
     production_line: Optional[str] = None,
+    worker: Optional[str] = None,
+    acceptance_status: Optional[str] = None,
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
@@ -1387,13 +1425,115 @@ async def get_customer_task_records(
 
     if file_id:
         query = query.filter(CustomerTaskRecord.upload_file_id == file_id)
+    if task_code:
+        query = query.filter(CustomerTaskRecord.task_code.contains(task_code))
     if project_id:
         query = query.filter(CustomerTaskRecord.project_id == project_id)
     if production_line:
-        query = query.filter(CustomerTaskRecord.production_line.contains(production_line))
+        query = query.filter(CustomerTaskRecord.production_line == production_line)  # 精确匹配
+    if worker:
+        query = query.filter(CustomerTaskRecord.worker == worker)  # 精确匹配
+    if acceptance_status:
+        if acceptance_status == "passed":
+            query = query.filter(CustomerTaskRecord.acceptance_pass_count >= 1)
+        elif acceptance_status == "failed":
+            query = query.filter(CustomerTaskRecord.acceptance_pass_count < 1)
 
+    # 获取总数
+    total = query.count()
+
+    # 获取分页数据
     records = query.order_by(CustomerTaskRecord.created_at.desc()).offset(skip).limit(limit).all()
-    return records
+
+    # 转换为响应格式
+    records_data = []
+    for record in records:
+        record_dict = {
+            "id": record.id,
+            "task_code": record.task_code,
+            "project_id": record.project_id,
+            "production_line": record.production_line,
+            "sample_count": record.sample_count,
+            "role_name": record.role_name,
+            "invalid_sample_count": record.invalid_sample_count,
+            "no_object_sample_count": record.no_object_sample_count,
+            "point_elements": record.point_elements,
+            "line_elements": record.line_elements,
+            "line_length": record.line_length,
+            "box_elements": record.box_elements,
+            "face_elements": record.face_elements,
+            "relation_elements": record.relation_elements,
+            "global_attribute_elements": record.global_attribute_elements,
+            "classification_attribute_elements": record.classification_attribute_elements,
+            "rotation_rectangle_count": record.rotation_rectangle_count,
+            "box_3d_count": record.box_3d_count,
+            "line_3d_shape_points": record.line_3d_shape_points,
+            "line_3d_elements": record.line_3d_elements,
+            "line_3d_length": record.line_3d_length,
+            "polygon_3d_shape_points": record.polygon_3d_shape_points,
+            "polygon_3d_elements": record.polygon_3d_elements,
+            "polygon_3d_perimeter": record.polygon_3d_perimeter,
+            "work_hours": record.work_hours,
+            "qc_hours": record.qc_hours,
+            "worker": record.worker,
+            "acceptance_pass_count": record.acceptance_pass_count,
+            "upload_file_id": record.upload_file_id,
+            "created_at": record.created_at.isoformat() if record.created_at else None
+        }
+        records_data.append(record_dict)
+
+    return {
+        "records": records_data,
+        "total": total,
+        "skip": skip,
+        "limit": limit
+    }
+
+@app.get("/production-lines")
+async def get_production_lines(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取所有唯一的产线名称列表"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="权限不足")
+
+    # 获取所有唯一的产线名称
+    production_lines = db.query(CustomerTaskRecord.production_line).distinct().all()
+
+    # 提取并清理产线名称
+    unique_lines = []
+    for line in production_lines:
+        if line[0] and line[0].strip():  # 确保不为空且不只是空白字符
+            unique_lines.append(line[0].strip())
+
+    # 排序
+    unique_lines.sort()
+
+    return {"production_lines": unique_lines}
+
+@app.get("/workers")
+async def get_workers(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取所有唯一的作业员列表"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="权限不足")
+
+    # 获取所有唯一的作业员名称
+    workers = db.query(CustomerTaskRecord.worker).distinct().all()
+
+    # 提取并清理作业员名称
+    unique_workers = []
+    for worker in workers:
+        if worker[0] and worker[0].strip():  # 确保不为空且不只是空白字符
+            unique_workers.append(worker[0].strip())
+
+    # 排序
+    unique_workers.sort()
+
+    return {"workers": unique_workers}
 
 @app.get("/customer-task-records/stats")
 async def get_customer_task_stats(
@@ -1414,6 +1554,11 @@ async def get_customer_task_stats(
     total_samples = query.with_entities(func.sum(CustomerTaskRecord.sample_count)).scalar() or 0
     total_work_hours = query.with_entities(func.sum(CustomerTaskRecord.work_hours)).scalar() or 0
     total_qc_hours = query.with_entities(func.sum(CustomerTaskRecord.qc_hours)).scalar() or 0
+
+    # 验收状态统计
+    passed_count = query.filter(CustomerTaskRecord.acceptance_pass_count >= 1).count()
+    failed_count = total_records - passed_count
+    pass_rate = (passed_count / total_records * 100) if total_records > 0 else 0
 
     # 按产线分组统计
     production_line_stats = db.query(
@@ -1439,6 +1584,9 @@ async def get_customer_task_stats(
         "total_samples": total_samples,
         "total_work_hours": total_work_hours,
         "total_qc_hours": total_qc_hours,
+        "passed_count": passed_count,
+        "failed_count": failed_count,
+        "pass_rate": round(pass_rate, 2),
         "production_line_stats": [
             {
                 "production_line": stat.production_line,

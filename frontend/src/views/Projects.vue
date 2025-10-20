@@ -4,12 +4,22 @@
       <template #header>
         <div class="card-header">
           <span>项目管理</span>
-          <el-button type="primary" @click="showAddDialog">添加项目</el-button>
-          <el-button type="success" @click="showImportDialog">导入项目</el-button>
+          <div class="header-actions">
+            <el-button
+              type="danger"
+              :disabled="selectedProjects.length === 0"
+              @click="handleBatchDelete"
+            >
+              批量删除 ({{ selectedProjects.length }})
+            </el-button>
+            <el-button type="primary" @click="showAddDialog">添加项目</el-button>
+            <el-button type="success" @click="showImportDialog">导入项目</el-button>
+          </div>
         </div>
       </template>
       
-      <el-table :data="projects" style="width: 100%" v-loading="loading">
+      <el-table :data="projects" style="width: 100%" v-loading="loading" @selection-change="handleSelectionChange">
+        <el-table-column type="selection" width="55" />
         <el-table-column prop="period" label="结算周期" width="120" />
         <el-table-column prop="first_level_project" label="一级项目" />
         <el-table-column prop="work_item_name" label="作业项名称" />
@@ -148,6 +158,7 @@ const importDialogVisible = ref(false)
 const dialogTitle = ref('')
 const projects = ref([])
 const projectFormRef = ref()
+const selectedProjects = ref([])
 
 const projectForm = reactive({
   id: null,
@@ -219,13 +230,56 @@ const handleDelete = async (row) => {
       cancelButtonText: '取消',
       type: 'warning'
     })
-    
+
     await api.delete(`/projects/${row.id}`)
     ElMessage.success('删除成功')
     loadProjects()
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error('删除失败')
+    }
+  }
+}
+
+// 批量选择处理
+const handleSelectionChange = (selection) => {
+  selectedProjects.value = selection
+}
+
+// 批量删除处理
+const handleBatchDelete = async () => {
+  if (selectedProjects.value.length === 0) {
+    ElMessage.warning('请先选择要删除的项目')
+    return
+  }
+
+  try {
+    // 获取选中项目的名称用于确认对话框
+    const projectNames = selectedProjects.value.map(p =>
+      `${p.first_level_project}-${p.work_item_name}`
+    ).join('、')
+
+    await ElMessageBox.confirm(
+      `确定要删除以下 ${selectedProjects.value.length} 个项目吗？\n\n${projectNames}`,
+      '批量删除确认',
+      {
+        confirmButtonText: '确定删除',
+        cancelButtonText: '取消',
+        type: 'warning',
+        dangerouslyUseHTMLString: true
+      }
+    )
+
+    const projectIds = selectedProjects.value.map(p => p.id)
+    const response = await api.delete('/projects/batch', { data: projectIds })
+
+    ElMessage.success(response.data.message)
+    selectedProjects.value = [] // 清空选择
+    loadProjects() // 重新加载数据
+  } catch (error) {
+    if (error !== 'cancel') {
+      console.error('批量删除失败:', error)
+      ElMessage.error(error.response?.data?.detail || '批量删除失败')
     }
   }
 }
@@ -355,5 +409,23 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+
+.header-actions {
+  display: flex;
+  gap: 10px;
+}
+
+/* 批量选择样式优化 */
+:deep(.el-table .el-table__header-wrapper .el-table__header .el-table-column--selection .cell) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+:deep(.el-table .el-table__body-wrapper .el-table__body .el-table-column--selection .cell) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 </style>

@@ -139,6 +139,7 @@ class CustomerTaskRecordResponse(BaseModel):
     work_hours: float = 0
     qc_hours: float = 0
     worker: str
+    acceptance_pass_count: int = 0
     upload_file_id: int
     created_at: datetime
 
