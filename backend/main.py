@@ -1,0 +1,1212 @@
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi.responses import StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from sqlalchemy.orm import Session
+from datetime import datetime, timedelta
+from typing import List, Optional
+import pandas as pd
+from openpyxl import Workbook
+from openpyxl.styles import Font, Alignment, PatternFill
+from io import BytesIO
+from sqlalchemy import func
+import os
+import uuid
+
+from database import get_db
+from models import User, SalaryRecord, Project, Department, SystemSettings, Role, EmployeeLevelRate
+from schemas import UserCreate, UserResponse, ProjectCreate, ProjectResponse, SalaryRecordResponse, DepartmentCreate, DepartmentResponse, SystemSettingsResponse, EmployeeLevelRateResponse, EmployeeLevelRateUpdate
+from auth import authenticate_user, create_access_token, get_current_user, get_password_hash
+from utils import parse_excel_data
+
+app = FastAPI(title="工资量级结算平台", version="1.0.0")
+
+# 配置CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],  # Vue前端地址
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
+
+@app.post("/token")
+async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    user = authenticate_user(db, form_data.username, form_data.password)
+    if not user:
+        raise HTTPException(status_code=400, detail="用户名或密码错误")
+    access_token_expires = timedelta(minutes=30)
+    access_token = create_access_token(data={"sub": user.username}, expires_delta=access_token_expires)
+    return {"access_token": access_token, "token_type": "bearer"}
+
+@app.post("/users", response_model=UserResponse)
+async def create_user(user: UserCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="权限不足")
+    
+    db_user = User(
+        username=user.username,
+        hashed_password=get_password_hash(user.password),
+        role=user.role,
+        is_leader=user.is_leader
+    )
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+    return db_user
+
+@app.post("/upload-salary-data")
+async def upload_salary_data(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # 管理员和组长都可以上传数据
+    if not (current_user.is_leader or current_user.role == Role.ADMIN):
+        raise HTTPException(status_code=403, detail="只有管理员或组长可以上传数据")
+    
+    if not file.filename.endswith(('.xlsx', '.xls')):
+        raise HTTPException(status_code=400, detail="请上传Excel文件")
+    
+    contents = await file.read()
+    df_dict = pd.read_excel(BytesIO(contents), sheet_name=None)
+    
+    # 解析数据，传入数据库会话
+    parsed_data, missing_projects_warnings = parse_excel_data(df_dict, db)
+    
+    # 保存到数据库
+    for record in parsed_data:
+        salary_record = SalaryRecord(**record)
+        db.add(salary_record)
+    
+    db.commit()
+    
+    # 构建返回消息
+    message = "数据上传成功"
+    if missing_projects_warnings:
+        message += f"，但发现 {len(missing_projects_warnings)} 个项目未配置积分单价，请联系管理员补充项目设置"
+    
+    return {
+        "message": message,
+        "records_count": len(parsed_data),
+        "warnings": missing_projects_warnings,
+        "pending_records": sum(1 for record in parsed_data if record.get('calculation_status') == 'pending')
+    }
+
+@app.get("/users/me")
+async def get_current_user_info(current_user: User = Depends(get_current_user)):
+    return current_user
+
+@app.get("/pending-records-status")
+async def get_pending_records_status(
+    period: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取待处理记录的状态"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看待处理记录")
+    
+    # 获取待处理记录
+    pending_records = db.query(SalaryRecord).filter(
+        SalaryRecord.period == period,
+        SalaryRecord.calculation_status == 'pending'
+    ).all()
+    
+    # 获取已完成记录
+    completed_records = db.query(SalaryRecord).filter(
+        SalaryRecord.period == period,
+        SalaryRecord.calculation_status == 'completed'
+    ).all()
+    
+    # 获取缺失的项目信息
+    missing_projects = {}
+    for record in pending_records:
+        key = f"{record.period} - {record.project} - {record.role}"
+        if key not in missing_projects:
+            missing_projects[key] = {
+                "period": record.period,
+                "project": record.project,
+                "role": record.role,
+                "count": 0
+            }
+        missing_projects[key]["count"] += 1
+    
+    # 将SQLAlchemy对象转换为字典格式
+    items = []
+    for record in pending_records:
+        items.append({
+            "id": record.id,
+            "period": record.period,
+            "department": record.department,
+            "project": record.project,
+            "task_id": record.task_id,
+            "role": record.role,
+            "employee_name": record.employee_name,
+            "employee_level": record.employee_level,
+            "settlement_quantity": record.settlement_quantity,
+            "unit_price": record.unit_price,
+            "settlement_ratio": record.settlement_ratio,
+            "final_points": record.final_points,
+            "quality_deduction": record.quality_deduction,
+            "training_days": record.training_days,
+            "training_unit_price": record.training_unit_price,
+            "training_score": record.training_score,
+            "training_settlement": record.training_settlement,
+            "additional_amount": record.additional_amount,
+            "final_salary": record.final_salary,
+            "calculation_status": record.calculation_status,
+            "created_at": record.created_at.isoformat() if record.created_at else None
+        })
+    
+    return {
+        "items": items,  # 待处理记录列表
+        "pending_records": len(pending_records),  # 待处理记录总数
+        "completed_records": len(completed_records),  # 已完成记录数
+        "missing_projects": list(missing_projects.values())  # 缺失项目信息
+    }
+
+@app.get("/salary-records", response_model=dict)
+async def get_salary_records(
+    period: Optional[str] = None,
+    employee_name: Optional[str] = None,
+    department: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 10,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    query = db.query(SalaryRecord)
+    
+    # 应用筛选条件
+    if period:
+        query = query.filter(SalaryRecord.period == period)
+    
+    if employee_name:
+        query = query.filter(SalaryRecord.employee_name.contains(employee_name))
+    
+    if department:
+        query = query.filter(SalaryRecord.department == department)
+    
+    if current_user.is_leader and not current_user.role == Role.ADMIN:
+        # 组长只能看到自己部门的数据
+        if current_user.department_id:
+            # 获取用户的部门名称
+            user_department = db.query(Department).filter(Department.id == current_user.department_id).first()
+            if user_department:
+                query = query.filter(SalaryRecord.department == user_department.name)
+    
+    # 计算总数
+    total = query.count()
+    
+    # 应用分页
+    offset = (page - 1) * page_size
+    records = query.offset(offset).limit(page_size).all()
+    
+    # 将SQLAlchemy模型转换为Pydantic模型
+    salary_records = []
+    for record in records:
+        salary_records.append(SalaryRecordResponse(
+            id=record.id,
+            period=record.period,
+            department=record.department,
+            project=record.project,
+            task_id=record.task_id,
+            role=record.role,
+            employee_name=record.employee_name,
+            employee_level=record.employee_level,
+            settlement_quantity=record.settlement_quantity,
+            unit_price=record.unit_price,
+            settlement_ratio=record.settlement_ratio,
+            final_points=record.final_points or 0.0,  # 为None提供默认值
+            quality_deduction=record.quality_deduction,
+            training_days=record.training_days,
+            training_unit_price=record.training_unit_price,
+            training_score=record.training_score,
+            training_settlement=record.training_settlement,
+            additional_amount=record.additional_amount,
+            final_salary=record.final_salary or 0.0,  # 为None提供默认值
+            calculation_status=record.calculation_status,
+            created_at=record.created_at
+        ))
+    
+    return {
+        "items": salary_records,
+        "total": total,
+        "page": page,
+        "page_size": page_size
+    }
+
+@app.delete("/salary-records/{record_id}")
+async def delete_salary_record(
+    record_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """删除薪资记录（管理员功能）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以删除薪资记录")
+    
+    # 查找记录
+    record = db.query(SalaryRecord).filter(SalaryRecord.id == record_id).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    
+    # 删除记录
+    db.delete(record)
+    db.commit()
+    
+    return {"message": "薪资记录删除成功"}
+
+@app.post("/salary-records/bulk-delete")
+async def bulk_delete_salary_records(
+    record_ids: List[int],
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """批量删除薪资记录（管理员功能）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以批量删除薪资记录")
+    
+    if not record_ids:
+        raise HTTPException(status_code=400, detail="请提供要删除的记录ID列表")
+    
+    # 查找所有记录
+    records = db.query(SalaryRecord).filter(SalaryRecord.id.in_(record_ids)).all()
+    
+    if len(records) != len(record_ids):
+        raise HTTPException(status_code=404, detail="部分记录不存在")
+    
+    # 批量删除记录
+    deleted_count = 0
+    for record in records:
+        db.delete(record)
+        deleted_count += 1
+    
+    db.commit()
+    
+    return {
+        "message": f"成功删除 {deleted_count} 条薪资记录",
+        "deleted_count": deleted_count
+    }
+
+@app.post("/projects", response_model=ProjectResponse)
+async def create_project(
+    project: ProjectCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以创建项目")
+    
+    db_project = Project(**project.dict())
+    db.add(db_project)
+    db.commit()
+    db.refresh(db_project)
+    return db_project
+
+@app.get("/projects", response_model=List[ProjectResponse])
+async def get_projects(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    return db.query(Project).all()
+
+@app.post("/projects/import")
+async def import_projects(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """从Excel文件导入项目数据"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以导入项目")
+    
+    if not file.filename.endswith(('.xlsx', '.xls')):
+        raise HTTPException(status_code=400, detail="请上传Excel文件")
+    
+    try:
+        contents = await file.read()
+        df = pd.read_excel(BytesIO(contents))
+        
+        # 验证必需的列
+        required_columns = ['A', 'B', 'C', 'D', 'E', 'F', 'H', 'J']
+        missing_columns = []
+        for col in required_columns:
+            if col not in df.columns:
+                missing_columns.append(col)
+        
+        if missing_columns:
+            raise HTTPException(status_code=400, detail=f"Excel文件缺少必需的列: {', '.join(missing_columns)}")
+        
+        # G列（作业项等级）是可选的，给出提示
+        if 'G' not in df.columns:
+            print("警告: Excel文件缺少G列（作业项等级），将使用默认值")
+        
+        imported_count = 0
+        errors = []
+        
+        # 逐行处理数据
+        for index, row in df.iterrows():
+            try:
+                # 跳过空行
+                if pd.isna(row['A']) or pd.isna(row['B']) or pd.isna(row['C']):
+                    continue
+                
+                # 提取数据
+                period = str(row['A']).strip()  # A列：周期
+                first_level_project = str(row['B']).strip()  # B列：一级项目
+                work_item_name = str(row['C']).strip()  # C列：作业项名称
+                client = str(row['D']).strip() if not pd.isna(row['D']) else ''  # D列：甲方
+                role = str(row['E']).strip() if not pd.isna(row['E']) else '制作'  # E列：类型（角色）
+                settlement_type = str(row['F']).strip() if not pd.isna(row['F']) else '点'  # F列：结算类型
+                work_item_level = str(row['G']).strip() if 'G' in df.columns and not pd.isna(row['G']) else None  # G列：作业项等级
+                efficiency_standard = float(row['H']) if not pd.isna(row['H']) else 0  # H列：标效
+                unit_price = float(row['J']) if not pd.isna(row['J']) else 0  # J列：积分
+                
+                # 验证结算类型
+                valid_settlement_types = ['点', '线', '框', '帧', '3D框', '2D框']
+                if settlement_type not in valid_settlement_types:
+                    errors.append(f"第{index + 2}行: 结算类型'{settlement_type}'无效，必须是: {', '.join(valid_settlement_types)}")
+                    continue
+                
+                # 验证角色
+                valid_roles = ['质检', '制作']
+                if role not in valid_roles:
+                    role = '制作'  # 默认为制作
+                
+                # 检查是否已存在相同的项目
+                existing_project = db.query(Project).filter(
+                    Project.period == period,
+                    Project.first_level_project == first_level_project,
+                    Project.work_item_name == work_item_name,
+                    Project.role == role
+                ).first()
+                
+                if existing_project:
+                    # 更新现有项目
+                    existing_project.client = client
+                    existing_project.settlement_type = settlement_type
+                    existing_project.work_item_level = work_item_level
+                    existing_project.efficiency_standard = efficiency_standard
+                    existing_project.unit_price = unit_price
+                else:
+                    # 创建新项目
+                    new_project = Project(
+                        period=period,
+                        first_level_project=first_level_project,
+                        work_item_name=work_item_name,
+                        work_item_level=work_item_level,
+                        client=client,
+                        role=role,
+                        settlement_type=settlement_type,
+                        efficiency_standard=efficiency_standard,
+                        unit_price=unit_price
+                    )
+                    db.add(new_project)
+                
+                imported_count += 1
+                
+            except Exception as e:
+                errors.append(f"第{index + 2}行: {str(e)}")
+        
+        db.commit()
+        
+        return {
+            "message": f"成功导入 {imported_count} 个项目",
+            "imported_count": imported_count,
+            "errors": errors[:10]  # 最多返回10个错误
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"导入失败: {str(e)}")
+
+@app.put("/projects/{project_id}", response_model=ProjectResponse)
+async def update_project(
+    project_id: int,
+    project: ProjectCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """更新项目"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以更新项目")
+    
+    db_project = db.query(Project).filter(Project.id == project_id).first()
+    if not db_project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    
+    # 更新项目字段
+    for key, value in project.dict().items():
+        setattr(db_project, key, value)
+    
+    db.commit()
+    db.refresh(db_project)
+    return db_project
+
+@app.delete("/projects/{project_id}")
+async def delete_project(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """删除项目"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以删除项目")
+    
+    db_project = db.query(Project).filter(Project.id == project_id).first()
+    if not db_project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    
+    db.delete(db_project)
+    db.commit()
+    
+    return {"message": "项目删除成功"}
+
+@app.get("/final-summary")
+async def get_final_summary(
+    period: str,
+    departments: str = "",
+    format: str = "excel",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取最终汇总表（结算周期、姓名、部门、总积分、人员等级、最终价格）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看汇总表")
+    
+    # 获取薪资记录
+    query = db.query(SalaryRecord).filter(SalaryRecord.period == period)
+    
+    if departments:
+        dept_list = departments.split(",")
+        query = query.filter(SalaryRecord.department.in_(dept_list))
+    
+    records = query.all()
+    
+    if not records:
+        raise HTTPException(status_code=404, detail="没有找到数据")
+    
+    # 获取员工等级信息（从薪资记录中获取）
+    employee_levels = {}
+    for record in records:
+        if record.employee_name not in employee_levels:
+            employee_levels[record.employee_name] = record.employee_level or 'P1'
+    
+    # 获取等级单价信息
+    level_rates = {}
+    rates = db.query(EmployeeLevelRate).all()
+    for rate in rates:
+        level_rates[rate.level] = rate.rate
+    
+    # 按员工汇总数据
+    summary = {}
+    for record in records:
+        key = f"{record.department}_{record.employee_name}"
+        if key not in summary:
+            # 获取员工等级，如果为None则使用默认值
+            employee_level = employee_levels.get(record.employee_name, 'P1')  # 默认为P1
+            if employee_level is None:
+                employee_level = 'P1'  # 如果等级为None，使用P1作为默认值
+            # 获取等级单价
+            level_rate = level_rates.get(employee_level, 1.0)  # 默认为1.0
+            
+            summary[key] = {
+                "period": record.period,
+                "employee_name": record.employee_name,
+                "department": record.department,
+                "total_points": 0,
+                "employee_level": employee_level,
+                "level_rate": level_rate,
+                "final_price": 0
+            }
+        
+        # 累加总积分
+        summary[key]["total_points"] += record.final_points
+    
+    # 计算最终价格（总积分 × 等级单价）
+    for key, data in summary.items():
+        summary[key]["final_price"] = data["total_points"] * data["level_rate"]
+    
+    summary_data = list(summary.values())
+    
+    if format == "excel":
+        # 创建Excel文件
+        wb = Workbook()
+        ws = wb.active
+        ws.title = f"最终汇总_{period}"
+        
+        # 设置标题
+        ws.merge_cells('A1:F1')
+        ws['A1'] = f"最终汇总表 - {period}"
+        ws['A1'].font = Font(size=16, bold=True)
+        ws['A1'].alignment = Alignment(horizontal='center')
+        
+        # 设置表头 - 按照要求的格式
+        headers = ['结算周期', '姓名', '部门', '总积分', '人员等级', '最终价格']
+        for col, header in enumerate(headers, 1):
+            cell = ws.cell(row=2, column=col, value=header)
+            cell.font = Font(bold=True)
+            cell.fill = PatternFill(start_color="CCCCCC", end_color="CCCCCC", fill_type="solid")
+            cell.alignment = Alignment(horizontal='center')
+        
+        # 填充数据
+        for idx, data in enumerate(summary_data, 1):
+            row = idx + 2
+            ws.cell(row=row, column=1, value=data['period'])
+            ws.cell(row=row, column=2, value=data['employee_name'])
+            ws.cell(row=row, column=3, value=data['department'])
+            ws.cell(row=row, column=4, value=data['total_points'])
+            ws.cell(row=row, column=5, value=data['employee_level'])
+            ws.cell(row=row, column=6, value=data['final_price'])
+        
+        # 设置列宽
+        for col in range(1, 7):
+            ws.column_dimensions[chr(64 + col)].width = 15
+        
+        # 创建内存文件
+        excel_file = BytesIO()
+        wb.save(excel_file)
+        excel_file.seek(0)
+        
+        # 返回文件 - 使用安全的文件名
+        safe_period = period.replace('年', '_').replace('月', '_month_').replace('日', '_day_')
+        return StreamingResponse(
+            excel_file,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=final_summary_{safe_period}.xlsx"}
+        )
+    else:
+        # CSV格式
+        output = []
+        output.append(f"最终汇总表 - {period}")
+        output.append("结算周期,姓名,部门,总积分,人员等级,最终价格")
+        
+        for data in summary_data:
+            output.append(f"{data['period']},{data['employee_name']},{data['department']},{data['total_points']},{data['employee_level']},{data['final_price']}")
+        
+        csv_content = "\n".join(output)
+        
+        # 返回文件 - 使用安全的文件名
+        safe_period = period.replace('年', '_').replace('月', '_month_').replace('日', '_day_')
+        return StreamingResponse(
+            BytesIO(csv_content.encode('utf-8-sig')),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=final_summary_{safe_period}.csv"}
+        )
+
+@app.get("/final-summary/preview")
+async def preview_final_summary(
+    period: str,
+    departments: str = "",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """预览最终汇总数据"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以预览汇总数据")
+    
+    # 获取薪资记录
+    query = db.query(SalaryRecord).filter(SalaryRecord.period == period)
+    
+    if departments:
+        dept_list = departments.split(",")
+        query = query.filter(SalaryRecord.department.in_(dept_list))
+    
+    records = query.all()
+    
+    if not records:
+        return []
+    
+    # 获取员工等级信息（从薪资记录中获取）
+    employee_levels = {}
+    for record in records:
+        if record.employee_name not in employee_levels:
+            employee_levels[record.employee_name] = record.employee_level or 'P1'
+    
+    # 获取等级单价信息
+    level_rates = {}
+    rates = db.query(EmployeeLevelRate).all()
+    for rate in rates:
+        level_rates[rate.level] = rate.rate
+    
+    # 按员工汇总数据
+    summary = {}
+    for record in records:
+        key = f"{record.department}_{record.employee_name}"
+        if key not in summary:
+            # 获取员工等级，如果为None则使用默认值
+            employee_level = employee_levels.get(record.employee_name, 'P1')  # 默认为P1
+            if employee_level is None:
+                employee_level = 'P1'  # 如果等级为None，使用P1作为默认值
+            # 获取等级单价
+            level_rate = level_rates.get(employee_level, 1.0)  # 默认为1.0
+            
+            summary[key] = {
+                "period": record.period,
+                "employee_name": record.employee_name,
+                "department": record.department,
+                "total_points": 0,
+                "employee_level": employee_level,
+                "level_rate": level_rate,
+                "final_price": 0
+            }
+        
+        # 累加总积分
+        summary[key]["total_points"] += record.final_points
+    
+    # 计算最终价格（总积分 × 等级单价）
+    for key, data in summary.items():
+        summary[key]["final_price"] = data["total_points"] * data["level_rate"]
+    
+    return list(summary.values())
+
+@app.get("/download-summary")
+async def download_summary(
+    period: str,
+    departments: str = "",
+    format: str = "excel",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """下载汇总表"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以下载汇总表")
+    
+    # 获取数据
+    query = db.query(SalaryRecord).filter(SalaryRecord.period == period)
+    
+    if departments:
+        dept_list = departments.split(",")
+        query = query.filter(SalaryRecord.department.in_(dept_list))
+    
+    records = query.all()
+    
+    if not records:
+        raise HTTPException(status_code=404, detail="没有找到数据")
+    
+    # 按员工汇总数据
+    summary = {}
+    for record in records:
+        key = f"{record.department}_{record.employee_name}"
+        if key not in summary:
+            summary[key] = {
+                "department": record.department,
+                "employee_name": record.employee_name,
+                "project_count": 0,
+                "total_points": 0,
+                "training_settlement": 0,
+                "additional_amount": 0,
+                "final_salary": 0
+            }
+        
+        summary[key]["project_count"] += 1
+        summary[key]["total_points"] += record.final_points
+        summary[key]["training_settlement"] += record.training_settlement
+        summary[key]["additional_amount"] += record.additional_amount
+        summary[key]["final_salary"] += record.final_salary
+    
+    summary_data = list(summary.values())
+    
+    if format == "excel":
+        # 创建Excel文件
+        wb = Workbook()
+        ws = wb.active
+        ws.title = f"薪资汇总_{period}"
+        
+        # 设置标题
+        ws.merge_cells('A1:H1')
+        ws['A1'] = f"薪资汇总表 - {period}"
+        ws['A1'].font = Font(size=16, bold=True)
+        ws['A1'].alignment = Alignment(horizontal='center')
+        
+        # 设置表头
+        headers = ['序号', '部门', '员工姓名', '项目数量', '总积分', '培训结算', '附加金额', '最终薪资']
+        for col, header in enumerate(headers, 1):
+            cell = ws.cell(row=2, column=col, value=header)
+            cell.font = Font(bold=True)
+            cell.fill = PatternFill(start_color="CCCCCC", end_color="CCCCCC", fill_type="solid")
+            cell.alignment = Alignment(horizontal='center')
+        
+        # 填充数据
+        for idx, data in enumerate(summary_data, 1):
+            row = idx + 2
+            ws.cell(row=row, column=1, value=idx)
+            ws.cell(row=row, column=2, value=data['department'])
+            ws.cell(row=row, column=3, value=data['employee_name'])
+            ws.cell(row=row, column=4, value=data['project_count'])
+            ws.cell(row=row, column=5, value=data['total_points'])
+            ws.cell(row=row, column=6, value=data['training_settlement'])
+            ws.cell(row=row, column=7, value=data['additional_amount'])
+            ws.cell(row=row, column=8, value=data['final_salary'])
+        
+        # 设置列宽
+        for col in range(1, 9):
+            ws.column_dimensions[chr(64 + col)].width = 15
+        
+        # 创建内存文件
+        excel_file = BytesIO()
+        wb.save(excel_file)
+        excel_file.seek(0)
+        
+        # 返回文件 - 使用安全的文件名（移除中文字符）
+        safe_period = period.replace('年', '_').replace('月', '_month_').replace('日', '_day_')
+        return StreamingResponse(
+            excel_file,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=salary_summary_{safe_period}.xlsx"}
+        )
+    else:
+        # CSV格式
+        output = []
+        output.append(f"薪资汇总表 - {period}")
+        output.append("序号,部门,员工姓名,项目数量,总积分,培训结算,附加金额,最终薪资")
+        
+        for idx, data in enumerate(summary_data, 1):
+            output.append(f"{idx},{data['department']},{data['employee_name']},{data['project_count']},{data['total_points']},{data['training_settlement']},{data['additional_amount']},{data['final_salary']}")
+        
+        csv_content = "\n".join(output)
+        
+        # 返回文件 - 使用安全的文件名（移除中文字符）
+        safe_period = period.replace('年', '_').replace('月', '_month_').replace('日', '_day_')
+        return StreamingResponse(
+            BytesIO(csv_content.encode('utf-8-sig')),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=salary_summary_{safe_period}.csv"}
+        )
+
+@app.post("/recalculate-pending-records")
+async def recalculate_pending_records(
+    data: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """重新计算待处理的薪资记录（管理员功能）"""
+    period = data.get("period")
+    if not period:
+        raise HTTPException(status_code=400, detail="请提供结算周期")
+    
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以重新计算薪资")
+    
+    # 获取所有待处理的记录
+    pending_records = db.query(SalaryRecord).filter(
+        SalaryRecord.period == period,
+        SalaryRecord.calculation_status == 'pending'
+    ).all()
+    
+    recalculated_count = 0
+    
+    for record in pending_records:
+        # 重新查询项目信息
+        project_info = db.query(Project).filter(
+            Project.period == record.period,
+            Project.work_item_name == record.project,
+            Project.role == record.role
+        ).first()
+        
+        if project_info and project_info.unit_price is not None:
+            # 重新计算
+            record.unit_price = project_info.unit_price
+            record.final_points = record.settlement_quantity * project_info.unit_price
+            record.calculation_status = 'completed'
+            
+            # 重新计算最终薪资
+            base_salary = record.final_points * 1.0
+            record.final_salary = base_salary + record.training_settlement + record.additional_amount
+            
+            recalculated_count += 1
+        # 如果没有找到项目配置，保持pending状态，不进行处理
+    
+    db.commit()
+    
+    return {
+        "message": f"重新计算完成，共处理 {recalculated_count} 条记录",
+        "recalculated_records": recalculated_count  # 与前端保持一致
+    }
+
+@app.get("/users", response_model=List[UserResponse])
+async def get_users(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取用户列表（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看用户列表")
+    
+    users = db.query(User).all()
+    return users
+
+@app.put("/users/{user_id}", response_model=UserResponse)
+async def update_user(
+    user_id: int,
+    user_update: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """更新用户信息（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以更新用户信息")
+    
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    
+    # 更新用户信息
+    for key, value in user_update.items():
+        if key == "password" and value:
+            user.hashed_password = get_password_hash(value)
+        elif key in ["username", "role", "is_leader", "department_id"]:
+            setattr(user, key, value)
+    
+    db.commit()
+    db.refresh(user)
+    return user
+
+@app.delete("/users/{user_id}")
+async def delete_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """删除用户（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以删除用户")
+    
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    
+    # 不能删除自己
+    if user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="不能删除当前登录用户")
+    
+    db.delete(user)
+    db.commit()
+    return {"message": "用户删除成功"}
+
+@app.get("/settings/training-price", response_model=SystemSettingsResponse)
+async def get_training_price(
+    current_user: User = Depends(get_current_user)
+):
+    """获取培训单价设置"""
+    db = next(get_db())
+    try:
+        settings = db.query(SystemSettings).first()
+        if not settings:
+            # 如果没有设置，创建默认设置
+            settings = SystemSettings(training_unit_price=100.0)
+            db.add(settings)
+            db.commit()
+            db.refresh(settings)
+        return settings
+    finally:
+        db.close()
+
+@app.put("/settings/training-price")
+async def update_training_price(
+    price: float,
+    current_user: User = Depends(get_current_user)
+):
+    """更新培训单价设置（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以修改培训单价")
+    
+    db = next(get_db())
+    try:
+        settings = db.query(SystemSettings).first()
+        if not settings:
+            settings = SystemSettings(training_unit_price=price)
+            db.add(settings)
+        else:
+            settings.training_unit_price = price
+        
+        db.commit()
+        db.refresh(settings)
+        return {"message": "培训单价更新成功", "training_unit_price": settings.training_unit_price}
+    finally:
+        db.close()
+
+@app.get("/export-history")
+async def get_export_history(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取导出历史（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看导出历史")
+    
+    # 模拟导出历史数据
+    return [
+        {
+            "period": "2024-01",
+            "export_time": "2024-02-01 10:30:00",
+            "file_size": "2.3MB",
+            "status": "成功",
+            "file_path": "salary_summary_2024-01.xlsx"
+        },
+        {
+            "period": "2023-12",
+            "export_time": "2024-01-01 09:15:00",
+            "file_size": "2.1MB",
+            "status": "成功",
+            "file_path": "salary_summary_2023-12.xlsx"
+        }
+    ]
+
+@app.get("/download/{file_path:path}")
+async def download_file(
+    file_path: str,
+    current_user: User = Depends(get_current_user)
+):
+    """下载文件（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以下载文件")
+    
+    # 这里应该实现实际的文件下载逻辑
+    # 暂时返回404，因为文件不存在
+    raise HTTPException(status_code=404, detail="文件不存在")
+
+@app.get("/salary-records/periods")
+async def get_periods(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    periods = db.query(SalaryRecord.period).distinct().order_by(SalaryRecord.period.desc()).all()
+    return [p[0] for p in periods]
+
+@app.get("/departments", response_model=List[DepartmentResponse])
+async def get_departments(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取部门列表"""
+    departments = db.query(Department).all()
+    return departments
+
+@app.post("/departments", response_model=DepartmentResponse)
+async def create_department(
+    department: DepartmentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """创建部门（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以创建部门")
+    
+    # 检查部门名称是否已存在
+    existing_dept = db.query(Department).filter(Department.name == department.name).first()
+    if existing_dept:
+        raise HTTPException(status_code=400, detail="部门名称已存在")
+    
+    db_department = Department(**department.dict())
+    db.add(db_department)
+    db.commit()
+    db.refresh(db_department)
+    return db_department
+
+@app.delete("/departments/{department_id}")
+async def delete_department(
+    department_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """删除部门（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以删除部门")
+    
+    department = db.query(Department).filter(Department.id == department_id).first()
+    if not department:
+        raise HTTPException(status_code=404, detail="部门不存在")
+    
+    # 检查是否有用户属于该部门
+    user_count = db.query(User).filter(User.department_id == department_id).count()
+    if user_count > 0:
+        raise HTTPException(status_code=400, detail="该部门下还有用户，无法删除")
+    
+    db.delete(department)
+    db.commit()
+    return {"message": "部门删除成功"}
+
+@app.get("/salary-records/preview")
+async def preview_salary_records(
+    period: str,
+    departments: str = "",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以预览汇总数据")
+    
+    query = db.query(SalaryRecord).filter(SalaryRecord.period == period)
+    
+    if departments:
+        dept_list = departments.split(",")
+        query = query.filter(SalaryRecord.department.in_(dept_list))
+    
+    records = query.all()
+    
+    # 按部门、项目、员工分组，显示详细数据
+    detailed_data = []
+    for record in records:
+        detailed_data.append({
+            "department": record.department,
+            "project": record.project,
+            "employee_name": record.employee_name,
+            "task_id": record.task_id,
+            "role": record.role,
+            "settlement_quantity": record.settlement_quantity,
+            "settlement_ratio": record.settlement_ratio,
+            "final_points": record.final_points,
+            "quality_deduction": record.quality_deduction,
+            "training_days": record.training_days,
+            "training_settlement": record.training_settlement,
+            "additional_amount": record.additional_amount,
+            "final_salary": record.final_salary
+        })
+    
+    return detailed_data
+
+@app.get("/dashboard/stats")
+async def get_dashboard_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取仪表盘统计数据"""
+    try:
+        # 获取当前月份
+        current_month = datetime.now().strftime("%Y-%m")
+        
+        # 总员工数（去重统计）
+        total_employees = db.query(SalaryRecord.employee_name).distinct().count()
+        
+        # 本月记录数
+        monthly_records = db.query(SalaryRecord).filter(SalaryRecord.period == current_month).count()
+        
+        # 本月薪资总额
+        monthly_salary_result = db.query(func.sum(SalaryRecord.final_salary)).filter(
+            SalaryRecord.period == current_month
+        ).first()
+        monthly_salary = monthly_salary_result[0] if monthly_salary_result[0] else 0
+        
+        # 平均积分
+        avg_points_result = db.query(func.avg(SalaryRecord.final_points)).first()
+        avg_points = round(avg_points_result[0], 2) if avg_points_result[0] else 0
+        
+        # 最近薪资记录（最近4条）
+        recent_records_query = db.query(SalaryRecord).order_by(SalaryRecord.id.desc()).limit(4)
+        recent_records = recent_records_query.all()
+        
+        # 部门统计
+        dept_stats = db.query(
+            SalaryRecord.department,
+            func.count(SalaryRecord.id).label('count'),
+            func.sum(SalaryRecord.final_salary).label('total_salary')
+        ).group_by(SalaryRecord.department).all()
+        
+        department_stats = []
+        max_salary = max([stat.total_salary or 0 for stat in dept_stats]) if dept_stats else 1
+        
+        for stat in dept_stats:
+            percentage = round((stat.total_salary or 0) / max_salary * 100, 2) if max_salary > 0 else 0
+            
+            # 根据百分比设置状态
+            if percentage >= 80:
+                status = 'success'
+            elif percentage >= 60:
+                status = 'warning'
+            else:
+                status = 'exception'
+            
+            department_stats.append({
+                'name': stat.department,
+                'count': stat.count,
+                'percentage': percentage,
+                'status': status
+            })
+        
+        return {
+            'totalEmployees': total_employees,
+            'monthlyRecords': monthly_records,
+            'monthlySalary': f'{monthly_salary:,.2f}',
+            'avgPoints': avg_points,
+            'recentRecords': [
+                {
+                    'employee_name': record.employee_name,
+                    'project': record.project,
+                    'final_points': record.final_points,
+                    'final_salary': record.final_salary
+                } for record in recent_records
+            ],
+            'departmentStats': department_stats
+        }
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"获取统计数据失败: {str(e)}")
+
+@app.get("/employee-level-rates", response_model=List[EmployeeLevelRateResponse])
+async def get_employee_level_rates(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取人员等级积分单价列表（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看人员等级单价")
+    
+    rates = db.query(EmployeeLevelRate).order_by(EmployeeLevelRate.level).all()
+    return rates
+
+@app.put("/employee-level-rates/{level}", response_model=EmployeeLevelRateResponse)
+async def update_employee_level_rate(
+    level: str,
+    rate_update: EmployeeLevelRateUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """更新人员等级积分单价（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以修改人员等级单价")
+    
+    rate = db.query(EmployeeLevelRate).filter(EmployeeLevelRate.level == level).first()
+    if not rate:
+        raise HTTPException(status_code=404, detail=f"等级 {level} 不存在")
+    
+    rate.rate = rate_update.rate
+    db.commit()
+    db.refresh(rate)
+    return rate
+
+@app.post("/employee-level-rates/init")
+async def init_employee_level_rates(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """初始化人员等级积分单价（仅管理员）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以初始化人员等级单价")
+    
+    # 检查是否已存在数据
+    existing_count = db.query(EmployeeLevelRate).count()
+    if existing_count > 0:
+        return {"message": "人员等级单价已存在，无需初始化"}
+    
+    # 默认等级单价
+    default_rates = {
+        'P1': 1.0,   # P1等级：1积分 = 1元人民币
+        'P2': 1.3,   # P2等级：1积分 = 1.3元人民币
+        'P3': 1.6,   # P3等级：1积分 = 1.6元人民币
+        'P4': 1.9,   # P4等级：1积分 = 1.9元人民币
+        'P5': 2.2,   # P5等级：1积分 = 2.2元人民币
+        'P6': 2.6    # P6等级：1积分 = 2.6元人民币
+    }
+    
+    # 创建默认记录
+    for level, rate in default_rates.items():
+        db_rate = EmployeeLevelRate(level=level, rate=rate)
+        db.add(db_rate)
+    
+    db.commit()
+    return {"message": "人员等级单价初始化成功"}
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
