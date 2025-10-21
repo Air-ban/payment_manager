@@ -1,4 +1,5 @@
 CLAUDE.md
+.claude/
 # Database files
 *.db
 salary.db

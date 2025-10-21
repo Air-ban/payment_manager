@@ -4,7 +4,8 @@
       "mcp__excel__get_workbook_metadata",
       "mcp__excel__read_data_from_excel",
       "Bash(python:*)",
-      "Bash(curl:*)"
+      "Bash(curl:*)",
+      "Read(//c/Users/Administrator/AppData/Roaming/Code/User/**)"
     ],
     "deny": [],
     "ask": []
