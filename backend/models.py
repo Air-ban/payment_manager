@@ -155,3 +155,19 @@ class UploadedFile(Base):
     uploader = relationship("User")
     # 关联任务记录
     task_records = relationship("CustomerTaskRecord", back_populates="uploaded_file")
+
+class AcceptanceData(Base):
+    __tablename__ = "acceptance_data"
+
+    id = Column(Integer, primary_key=True, index=True)
+    settlement_period = Column(String, index=True)  # 结算周期 (A列)
+    project = Column(String, index=True)  # 项目 (C列)
+    task_id = Column(String, index=True)  # 任务ID (D列)
+    role = Column(String)  # 角色 (E列)
+    employee_name = Column(String, index=True)  # 人员姓名 (F列)
+    settlement_quantity = Column(Float)  # 结算量 (G列)
+    upload_file_id = Column(Integer, ForeignKey("uploaded_files.id"))  # 关联上传的文件
+    created_at = Column(DateTime, default=datetime.now)
+
+    # 关联上传文件
+    uploaded_file = relationship("UploadedFile")

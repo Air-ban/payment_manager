@@ -151,3 +151,17 @@ class FileUploadResponse(BaseModel):
     message: str
     file_id: Optional[int] = None
     records_count: Optional[int] = None
+
+class AcceptanceDataResponse(BaseModel):
+    id: int
+    settlement_period: str  # 结算周期 (A列)
+    project: str  # 项目 (C列)
+    task_id: str  # 任务ID (D列)
+    role: str  # 角色 (E列)
+    employee_name: str  # 人员姓名 (F列)
+    settlement_quantity: float  # 结算量 (G列)
+    upload_file_id: int
+    created_at: datetime
+
+    class Config:
+        from_attributes = True

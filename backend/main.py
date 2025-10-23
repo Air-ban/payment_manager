@@ -14,8 +14,8 @@ import os
 import uuid
 
 from database import get_db
-from models import User, SalaryRecord, Project, Department, SystemSettings, Role, EmployeeLevelRate, UploadedFile, CustomerTaskRecord
-from schemas import UserCreate, UserResponse, ProjectCreate, ProjectResponse, SalaryRecordResponse, DepartmentCreate, DepartmentResponse, SystemSettingsResponse, EmployeeLevelRateResponse, EmployeeLevelRateUpdate, UploadedFileResponse, CustomerTaskRecordResponse, FileUploadResponse
+from models import User, SalaryRecord, Project, Department, SystemSettings, Role, EmployeeLevelRate, UploadedFile, CustomerTaskRecord, AcceptanceData
+from schemas import UserCreate, UserResponse, ProjectCreate, ProjectResponse, SalaryRecordResponse, DepartmentCreate, DepartmentResponse, SystemSettingsResponse, EmployeeLevelRateResponse, EmployeeLevelRateUpdate, UploadedFileResponse, CustomerTaskRecordResponse, FileUploadResponse, AcceptanceDataResponse
 from auth import authenticate_user, create_access_token, get_current_user, get_password_hash
 from utils import parse_excel_data
 
@@ -1632,6 +1632,342 @@ async def delete_uploaded_file(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"删除失败: {str(e)}")
+
+@app.post("/upload-worker-data")
+async def upload_worker_data(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """上传作业人员数据（仅管理员可访问）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以上传作业人员数据")
+    
+    if not file.filename.endswith(('.xlsx', '.xls')):
+        raise HTTPException(status_code=400, detail="请上传Excel文件")
+    
+    # 创建上传记录
+    upload_dir = "uploads/worker_data"
+    os.makedirs(upload_dir, exist_ok=True)
+    
+    # 生成唯一文件名
+    file_id = str(uuid.uuid4())
+    file_extension = os.path.splitext(file.filename)[1]
+    new_filename = f"{file_id}{file_extension}"
+    file_path = os.path.join(upload_dir, new_filename)
+    
+    # 保存文件
+    contents = await file.read()
+    with open(file_path, "wb") as f:
+        f.write(contents)
+    
+    # 创建文件记录
+    uploaded_file = UploadedFile(
+        filename=new_filename,
+        original_filename=file.filename,
+        file_path=file_path,
+        file_size=len(contents),
+        uploader_id=current_user.id
+    )
+    db.add(uploaded_file)
+    db.commit()
+    db.refresh(uploaded_file)
+    
+    try:
+        # 读取Excel文件
+        df = pd.read_excel(BytesIO(contents))
+        
+        # 打印列名以便调试
+        print(f"Excel文件列名: {df.columns.tolist()}")
+        
+        # 验证必需的列
+        required_columns = ['任务编码', '项目ID', '产线名称', '3D框要数数', '质检轮次']  # 使用实际列名
+        missing_columns = []
+        for col in required_columns:
+            if col not in df.columns:
+                missing_columns.append(col)
+        
+        if missing_columns:
+            raise HTTPException(status_code=400, detail=f"Excel文件缺少必需的列: {', '.join(missing_columns)}")
+        
+        # 处理数据：按任务编码分组，保留质检轮次最多的记录
+        processed_data = []
+        task_code_groups = df.groupby('任务编码')
+        
+        for task_code, group in task_code_groups:
+            # 找到质检轮次最多的记录
+            max_qc_round_row = group.loc[group['质检轮次'].idxmax()]
+            
+            # 提取所需数据
+            task_code_value = str(max_qc_round_row['任务编码']).strip() if not pd.isna(max_qc_round_row['任务编码']) else ""
+            project_id = str(max_qc_round_row['项目ID']).strip() if not pd.isna(max_qc_round_row['项目ID']) else ""
+            production_line = str(max_qc_round_row['产线名称']).strip() if not pd.isna(max_qc_round_row['产线名称']) else ""
+            box_count = int(max_qc_round_row['3D框要数数']) if not pd.isna(max_qc_round_row['3D框要数数']) else 0
+            qc_round = int(max_qc_round_row['质检轮次']) if not pd.isna(max_qc_round_row['质检轮次']) else 0
+            
+            # 跳过空记录
+            if not task_code_value:
+                continue
+                
+            # 创建任务记录
+            task_record = CustomerTaskRecord(
+                task_code=task_code_value,
+                project_id=project_id,
+                production_line=production_line,
+                box_elements=box_count,  # 框数量存储在box_elements字段
+                acceptance_pass_count=qc_round,  # 质检轮次存储在acceptance_pass_count字段
+                upload_file_id=uploaded_file.id
+            )
+            
+            processed_data.append(task_record)
+        
+        # 批量保存到数据库
+        db.add_all(processed_data)
+        
+        # 更新文件记录状态
+        uploaded_file.processed = True
+        uploaded_file.processed_time = datetime.now()
+        uploaded_file.record_count = len(processed_data)
+        
+        db.commit()
+        
+        return {
+            "message": "作业人员数据上传成功",
+            "file_id": uploaded_file.id,
+            "records_count": len(processed_data),
+            "original_records": len(df),
+            "deduplicated_records": len(df) - len(processed_data)
+        }
+        
+    except Exception as e:
+        db.rollback()
+        # 如果处理失败，删除已上传的文件
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        
+        # 删除数据库记录
+        db.delete(uploaded_file)
+        db.commit()
+        
+        # 打印详细错误信息
+        import traceback
+        error_details = traceback.format_exc()
+        print(f"处理作业人员数据时出错: {str(e)}")
+        print(f"错误详情: {error_details}")
+        
+        raise HTTPException(status_code=500, detail=f"数据处理失败: {str(e)}")
+
+@app.post("/upload-acceptance-data", response_model=FileUploadResponse)
+async def upload_acceptance_data(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """上传验收数据（仅管理员可访问）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以上传验收数据")
+
+    if not file.filename.endswith(('.xlsx', '.xls')):
+        raise HTTPException(status_code=400, detail="请上传Excel文件")
+
+    try:
+        # 创建上传目录
+        upload_dir = "uploads/acceptance_data"
+        if not os.path.exists(upload_dir):
+            os.makedirs(upload_dir)
+
+        # 生成唯一文件名
+        file_extension = os.path.splitext(file.filename)[1]
+        unique_filename = f"{uuid.uuid4()}{file_extension}"
+        file_path = os.path.join(upload_dir, unique_filename)
+
+        # 保存文件
+        contents = await file.read()
+        with open(file_path, "wb") as buffer:
+            buffer.write(contents)
+
+        # 创建文件记录
+        uploaded_file = UploadedFile(
+            filename=unique_filename,
+            original_filename=file.filename,
+            file_path=file_path,
+            file_size=len(contents),
+            uploader_id=current_user.id
+        )
+        db.add(uploaded_file)
+        db.commit()
+        db.refresh(uploaded_file)
+
+        # 解析Excel文件
+        try:
+            print(f"Reading Excel file: {file_path}")
+            df = pd.read_excel(file_path, sheet_name=0, engine='openpyxl')
+            print(f"Excel columns found: {list(df.columns)}")
+            print(f"Excel shape: {df.shape}")
+
+            # 检查必要的列
+            # A列：结算周期，C列：项目，D列：任务ID，E列：角色，F列：人员姓名，G列：结算量
+            required_columns = ['结算周期', '项目', '任务ID', '角色', '人员姓名', '结算量']
+            missing_columns = [col for col in required_columns if col not in df.columns]
+            print(f"Missing columns: {missing_columns}")
+            if missing_columns:
+                raise HTTPException(status_code=400, detail=f"Excel文件缺少必要的列: {missing_columns}")
+
+            # 处理数据
+            record_count = 0
+            print(f"Processing {len(df)} rows...")
+            for index, row in df.iterrows():
+                if index % 1000 == 0:  # 每处理1000行打印一次进度
+                    print(f"Processing row {index + 1}/{len(df)}")
+
+                # 跳过空行
+                if pd.isna(row['结算周期']) or pd.isna(row['项目']) or pd.isna(row['任务ID']):
+                    continue
+
+                # 辅助函数：安全转换浮点数值
+                def safe_float(value, default=0.0):
+                    if pd.isna(value) or value == '' or value == '-':
+                        return default
+                    try:
+                        return float(value)
+                    except (ValueError, TypeError):
+                        return default
+
+                # 辅助函数：安全转换字符串
+                def safe_str(value, default=''):
+                    if pd.isna(value) or value == '' or value == '-':
+                        return default
+                    return str(value).strip()
+
+                # 创建验收数据记录
+                acceptance_record = AcceptanceData(
+                    settlement_period=safe_str(row['结算周期']),
+                    project=safe_str(row['项目']),
+                    task_id=safe_str(row['任务ID']),
+                    role=safe_str(row['角色']),
+                    employee_name=safe_str(row['人员姓名']),
+                    settlement_quantity=safe_float(row['结算量']),
+                    upload_file_id=uploaded_file.id
+                )
+                db.add(acceptance_record)
+                record_count += 1
+
+            # 更新文件记录
+            uploaded_file.processed = True
+            uploaded_file.processed_time = datetime.now()
+            uploaded_file.record_count = record_count
+            db.commit()
+
+            return FileUploadResponse(
+                success=True,
+                message=f"成功上传并解析 {record_count} 条验收数据记录",
+                file_id=uploaded_file.id,
+                records_count=record_count
+            )
+
+        except Exception as e:
+            # 如果解析失败，删除已上传的文件
+            if os.path.exists(file_path):
+                os.remove(file_path)
+            db.delete(uploaded_file)
+            db.commit()
+            import traceback
+            error_detail = f"Excel文件解析失败: {str(e)}\n{traceback.format_exc()}"
+            print(f"Upload error: {error_detail}")  # 添加控制台日志
+            raise HTTPException(status_code=400, detail=error_detail)
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"文件上传失败: {str(e)}")
+
+@app.get("/acceptance-data")
+async def get_acceptance_data(
+    settlement_period: Optional[str] = None,
+    project: Optional[str] = None,
+    task_id: Optional[str] = None,
+    role: Optional[str] = None,
+    employee_name: Optional[str] = None,
+    file_id: Optional[int] = None,
+    page: int = 1,
+    size: int = 20,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取验收数据列表（仅管理员可访问）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看验收数据")
+
+    query = db.query(AcceptanceData)
+
+    # 应用筛选条件
+    if settlement_period:
+        query = query.filter(AcceptanceData.settlement_period == settlement_period)
+    if project:
+        query = query.filter(AcceptanceData.project == project)
+    if task_id:
+        query = query.filter(AcceptanceData.task_id.contains(task_id))
+    if role:
+        query = query.filter(AcceptanceData.role == role)
+    if employee_name:
+        query = query.filter(AcceptanceData.employee_name.contains(employee_name))
+    if file_id:
+        query = query.filter(AcceptanceData.upload_file_id == file_id)
+
+    # 计算总数
+    total = query.count()
+    
+    # 分页
+    skip = (page - 1) * size
+    records = query.offset(skip).limit(size).all()
+    
+    # 转换为响应格式
+    result = {
+        "items": [
+            {
+                "id": record.id,
+                "settlementPeriod": record.settlement_period,
+                "project": record.project,
+                "taskId": record.task_id,
+                "role": record.role,
+                "employeeName": record.employee_name,
+                "settlementQuantity": record.settlement_quantity,
+                "createdAt": record.created_at
+            }
+            for record in records
+        ],
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": (total + size - 1) // size  # 总页数
+    }
+    
+    return result
+
+@app.get("/acceptance-data/filters")
+async def get_acceptance_data_filters(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取验收数据的筛选选项（仅管理员可访问）"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看验收数据")
+
+    # 获取所有唯一的结算周期
+    settlement_periods = db.query(AcceptanceData.settlement_period).distinct().all()
+    settlement_periods = [sp[0] for sp in settlement_periods if sp[0]]
+    
+    # 获取所有唯一的角色
+    roles = db.query(AcceptanceData.role).distinct().all()
+    roles = [role[0] for role in roles if role[0]]
+    
+    # 获取所有唯一的项目
+    projects = db.query(AcceptanceData.project).distinct().all()
+    projects = [project[0] for project in projects if project[0]]
+    
+    return {
+        "settlementPeriods": sorted(settlement_periods),
+        "roles": sorted(roles),
+        "projects": sorted(projects)
+    }
 
 if __name__ == "__main__":
     import uvicorn

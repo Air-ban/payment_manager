@@ -59,6 +59,14 @@
             <el-icon><Tools /></el-icon>
             <span>等级单价</span>
           </el-menu-item>
+          <el-menu-item index="/worker-data-upload" v-if="userStore.userInfo?.role === 'admin'">
+            <el-icon><Upload /></el-icon>
+            <span>作业人员数据</span>
+          </el-menu-item>
+          <el-menu-item index="/acceptance-data-upload" v-if="userStore.userInfo?.role === 'admin'">
+            <el-icon><Upload /></el-icon>
+            <span>验收数据上传</span>
+          </el-menu-item>
           <el-menu-item index="/summary" v-if="userStore.userInfo?.role === 'admin'">
             <el-icon><Download /></el-icon>
             <span>汇总下载</span>

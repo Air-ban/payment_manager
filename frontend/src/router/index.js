@@ -68,6 +68,18 @@ const routes = [
     meta: { requiresAuth: true, requiresAdmin: true }
   },
   {
+    path: '/worker-data-upload',
+    name: 'WorkerDataUpload',
+    component: () => import('../views/WorkerDataUpload.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true }
+  },
+  {
+    path: '/acceptance-data-upload',
+    name: 'AcceptanceDataUpload',
+    component: () => import('../views/AcceptanceDataUpload.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true }
+  },
+  {
     path: '/customer-data',
     name: 'CustomerData',
     component: () => import('../views/CustomerData.vue'),
