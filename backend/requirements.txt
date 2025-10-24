@@ -126,8 +126,6 @@ soxr==1.0.0
 SQLAlchemy==2.0.23
 starlette==0.27.0
 sympy==1.14.0
-tensorboard==2.20.0
-tensorboard-data-server==0.7.2
 threadpoolctl==3.6.0
 tokenizers==0.15.2
 torchaudio==2.8.0
