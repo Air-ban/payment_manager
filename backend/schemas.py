@@ -172,6 +172,7 @@ class DataMatchingRequest(BaseModel):
     project: Optional[str] = None
     production_line: Optional[str] = None
     settlement_period: Optional[str] = None
+    comparison_result: Optional[str] = None  # equal, worker_higher, acceptance_higher
     page: int = 1
     size: int = 20
 

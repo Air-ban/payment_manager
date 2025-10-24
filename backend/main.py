@@ -2008,12 +2008,16 @@ async def get_data_matching_statistics(
     project: Optional[str] = None,
     production_line: Optional[str] = None,
     settlement_period: Optional[str] = None,
+    comparison_result: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """获取数据匹配的统计信息"""
     if current_user.role != Role.ADMIN:
         raise HTTPException(status_code=403, detail="只有管理员可以查看数据匹配统计")
+
+    # 调试信息
+    print(f"Data matching statistics API called with params: role={role}, project={project}, production_line={production_line}, settlement_period={settlement_period}, comparison_result={comparison_result}")
 
     # 筛选验收数据（制作、质检、验收角色）
     acceptance_query = db.query(AcceptanceData)
@@ -2026,11 +2030,8 @@ async def get_data_matching_statistics(
 
     acceptance_data = acceptance_query.all()
 
-    total_matches = 0
-    acceptance_higher_count = 0
-    worker_higher_count = 0
-    equal_count = 0
-    total_difference = 0
+    # 先收集所有匹配结果
+    all_matches = []
 
     # 对每条验收数据进行匹配
     for acceptance in acceptance_data:
@@ -2050,21 +2051,31 @@ async def get_data_matching_statistics(
             # 找到匹配的数据
             box_elements = worker_record.box_elements or 0
             settlement_quantity = acceptance.settlement_quantity or 0
-
             difference = box_elements - settlement_quantity
 
-            if difference > 0:
-                worker_higher_count += 1
-            elif difference < 0:
-                acceptance_higher_count += 1
-            else:
-                equal_count += 1
+            # 添加到匹配结果列表
+            all_matches.append(difference)
 
-            total_difference += abs(difference)
-            total_matches += 1
+    # 根据对比结果进行筛选
+    if comparison_result:
+        print(f"Before filtering by {comparison_result}: total items = {len(all_matches)}")
+        if comparison_result == "equal":
+            all_matches = [d for d in all_matches if d == 0]
+        elif comparison_result == "worker_higher":
+            all_matches = [d for d in all_matches if d > 0]
+        elif comparison_result == "acceptance_higher":
+            all_matches = [d for d in all_matches if d < 0]
+        print(f"After filtering by {comparison_result}: total items = {len(all_matches)}")
 
-    # 计算平均差值
+    # 计算统计数据
+    total_matches = len(all_matches)
+    acceptance_higher_count = len([d for d in all_matches if d < 0])
+    worker_higher_count = len([d for d in all_matches if d > 0])
+    equal_count = len([d for d in all_matches if d == 0])
+    total_difference = sum(abs(d) for d in all_matches)
     average_difference = round(total_difference / total_matches, 2) if total_matches > 0 else 0
+
+    print(f"Statistics: total={total_matches}, worker_higher={worker_higher_count}, acceptance_higher={acceptance_higher_count}, equal={equal_count}")
 
     return DataMatchingStatistics(
         totalMatches=total_matches,
@@ -2080,6 +2091,7 @@ async def get_data_matching(
     project: Optional[str] = None,
     production_line: Optional[str] = None,
     settlement_period: Optional[str] = None,
+    comparison_result: Optional[str] = None,
     page: int = 1,
     size: int = 20,
     db: Session = Depends(get_db),
@@ -2088,6 +2100,9 @@ async def get_data_matching(
     """获取数据匹配结果"""
     if current_user.role != Role.ADMIN:
         raise HTTPException(status_code=403, detail="只有管理员可以查看数据匹配")
+
+    # 调试信息
+    print(f"Data matching API called with params: role={role}, project={project}, production_line={production_line}, settlement_period={settlement_period}, comparison_result={comparison_result}, page={page}, size={size}")
 
     # 筛选验收数据（制作、质检、验收角色）
     acceptance_query = db.query(AcceptanceData)
@@ -2100,7 +2115,8 @@ async def get_data_matching(
 
     acceptance_data = acceptance_query.all()
 
-    matched_items = []
+    # 先收集所有匹配结果
+    all_matched_items = []
 
     # 对每条验收数据进行匹配
     for acceptance in acceptance_data:
@@ -2160,10 +2176,24 @@ async def get_data_matching(
                 }
             }
 
-            matched_items.append(matched_item)
+            all_matched_items.append(matched_item)
+
+    # 根据对比结果进行筛选
+    if comparison_result:
+        print(f"Before filtering by {comparison_result}: total matched items = {len(all_matched_items)}")
+        if comparison_result == "equal":
+            all_matched_items = [item for item in all_matched_items if item["comparison"]["difference"] == 0]
+        elif comparison_result == "worker_higher":
+            all_matched_items = [item for item in all_matched_items if item["comparison"]["difference"] > 0]
+        elif comparison_result == "acceptance_higher":
+            all_matched_items = [item for item in all_matched_items if item["comparison"]["difference"] < 0]
+        print(f"After filtering by {comparison_result}: total matched items = {len(all_matched_items)}")
+
+    matched_items = all_matched_items
 
     # 计算总数
     total = len(matched_items)
+    print(f"Final total items to return: {total}")
 
     # 分页处理
     start_index = (page - 1) * size

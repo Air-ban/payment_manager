@@ -113,6 +113,18 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item label="对比结果">
+          <el-select
+            v-model="filters.comparison_result"
+            placeholder="请选择对比结果"
+            clearable
+            style="width: 150px"
+          >
+            <el-option label="完全匹配" value="equal" />
+            <el-option label="框要素数多于验收量" value="worker_higher" />
+            <el-option label="验收量多于框要素数" value="acceptance_higher" />
+          </el-select>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="handleSearch">
             <el-icon><Search /></el-icon>
@@ -206,7 +218,7 @@
         <el-table-column label="对比结果" prop="comparison.result" width="120">
           <template #default="scope">
             <el-tag
-              :type="getResultType(scope.row.comparison.acceptanceHigher)"
+              :type="getResultType(scope.row.comparison.acceptanceHigher, scope.row.comparison.difference)"
               size="small"
             >
               {{ scope.row.comparison.result }}
@@ -344,7 +356,8 @@ const filters = ref({
   role: '',
   project: '',
   production_line: '',
-  settlement_period: ''
+  settlement_period: '',
+  comparison_result: ''
 })
 
 // 筛选选项
@@ -398,10 +411,11 @@ const getFilterOptions = async () => {
 const getStatistics = async () => {
   try {
     const response = await dataMatchingStatisticsApi({
-      role: filters.role,
-      project: filters.project,
-      production_line: filters.production_line,
-      settlement_period: filters.settlement_period
+      role: filters.value.role,
+      project: filters.value.project,
+      production_line: filters.value.production_line,
+      settlement_period: filters.value.settlement_period,
+      comparison_result: filters.value.comparison_result
     })
     statistics.value = response.data
   } catch (error) {
@@ -414,10 +428,11 @@ const getMatchingData = async () => {
   loading.value = true
   try {
     const params = {
-      role: filters.role,
-      project: filters.project,
-      production_line: filters.production_line,
-      settlement_period: filters.settlement_period,
+      role: filters.value.role,
+      project: filters.value.project,
+      production_line: filters.value.production_line,
+      settlement_period: filters.value.settlement_period,
+      comparison_result: filters.value.comparison_result,
       page: pagination.page,
       size: pagination.size
     }
@@ -442,10 +457,11 @@ const handleSearch = () => {
 
 // 重置
 const handleReset = () => {
-  filters.role = ''
-  filters.project = ''
-  filters.production_line = ''
-  filters.settlement_period = ''
+  filters.value.role = ''
+  filters.value.project = ''
+  filters.value.production_line = ''
+  filters.value.settlement_period = ''
+  filters.value.comparison_result = ''
   pagination.page = 1
   getMatchingData()
   getStatistics()
@@ -478,7 +494,8 @@ const getDifferenceType = (difference, acceptanceHigher) => {
 }
 
 // 获取结果类型
-const getResultType = (acceptanceHigher) => {
+const getResultType = (acceptanceHigher, difference = null) => {
+  if (difference === 0) return 'success'  // 差值为0用绿色
   if (acceptanceHigher === undefined) return 'success'  // 差值为0用绿色
   return 'danger'  // 有差值用红色
 }
