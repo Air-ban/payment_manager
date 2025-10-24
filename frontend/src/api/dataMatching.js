@@ -14,3 +14,11 @@ export const dataMatchingFiltersApi = () => {
 export const dataMatchingStatisticsApi = (params) => {
   return api.get('/data-matching/statistics', { params })
 }
+
+// 导出数据匹配结果
+export const dataMatchingExportApi = (params) => {
+  return api.get('/data-matching/export', {
+    params,
+    responseType: 'blob' // 重要：设置响应类型为blob以处理文件下载
+  })
+}

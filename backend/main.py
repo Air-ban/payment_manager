@@ -2022,11 +2022,26 @@ async def get_data_matching_statistics(
     # 筛选验收数据（制作、质检、验收角色）
     acceptance_query = db.query(AcceptanceData)
     if settlement_period:
-        acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period == settlement_period)
+        # 支持多选，用逗号分隔
+        periods = [p.strip() for p in settlement_period.split(',') if p.strip()]
+        if len(periods) == 1:
+            acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period == periods[0])
+        else:
+            acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period.in_(periods))
     if project:
-        acceptance_query = acceptance_query.filter(AcceptanceData.project == project)
+        # 支持多选，用逗号分隔
+        projects = [p.strip() for p in project.split(',') if p.strip()]
+        if len(projects) == 1:
+            acceptance_query = acceptance_query.filter(AcceptanceData.project == projects[0])
+        else:
+            acceptance_query = acceptance_query.filter(AcceptanceData.project.in_(projects))
     if role:
-        acceptance_query = acceptance_query.filter(AcceptanceData.role == role)
+        # 支持多选，用逗号分隔
+        roles = [r.strip() for r in role.split(',') if r.strip()]
+        if len(roles) == 1:
+            acceptance_query = acceptance_query.filter(AcceptanceData.role == roles[0])
+        else:
+            acceptance_query = acceptance_query.filter(AcceptanceData.role.in_(roles))
 
     acceptance_data = acceptance_query.all()
 
@@ -2042,7 +2057,12 @@ async def get_data_matching_statistics(
         )
 
         if production_line:
-            worker_record = worker_record.filter(CustomerTaskRecord.production_line == production_line)
+            # 支持多选，用逗号分隔
+            lines = [l.strip() for l in production_line.split(',') if l.strip()]
+            if len(lines) == 1:
+                worker_record = worker_record.filter(CustomerTaskRecord.production_line == lines[0])
+            else:
+                worker_record = worker_record.filter(CustomerTaskRecord.production_line.in_(lines))
 
         # 按创建时间倒序，取第一条记录（最新的）
         worker_record = worker_record.order_by(CustomerTaskRecord.created_at.desc()).first()
@@ -2107,11 +2127,26 @@ async def get_data_matching(
     # 筛选验收数据（制作、质检、验收角色）
     acceptance_query = db.query(AcceptanceData)
     if settlement_period:
-        acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period == settlement_period)
+        # 支持多选，用逗号分隔
+        periods = [p.strip() for p in settlement_period.split(',') if p.strip()]
+        if len(periods) == 1:
+            acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period == periods[0])
+        else:
+            acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period.in_(periods))
     if project:
-        acceptance_query = acceptance_query.filter(AcceptanceData.project == project)
+        # 支持多选，用逗号分隔
+        projects = [p.strip() for p in project.split(',') if p.strip()]
+        if len(projects) == 1:
+            acceptance_query = acceptance_query.filter(AcceptanceData.project == projects[0])
+        else:
+            acceptance_query = acceptance_query.filter(AcceptanceData.project.in_(projects))
     if role:
-        acceptance_query = acceptance_query.filter(AcceptanceData.role == role)
+        # 支持多选，用逗号分隔
+        roles = [r.strip() for r in role.split(',') if r.strip()]
+        if len(roles) == 1:
+            acceptance_query = acceptance_query.filter(AcceptanceData.role == roles[0])
+        else:
+            acceptance_query = acceptance_query.filter(AcceptanceData.role.in_(roles))
 
     acceptance_data = acceptance_query.all()
 
@@ -2127,7 +2162,12 @@ async def get_data_matching(
         )
 
         if production_line:
-            worker_record = worker_record.filter(CustomerTaskRecord.production_line == production_line)
+            # 支持多选，用逗号分隔
+            lines = [l.strip() for l in production_line.split(',') if l.strip()]
+            if len(lines) == 1:
+                worker_record = worker_record.filter(CustomerTaskRecord.production_line == lines[0])
+            else:
+                worker_record = worker_record.filter(CustomerTaskRecord.production_line.in_(lines))
 
         # 按创建时间倒序，取第一条记录（最新的）
         worker_record = worker_record.order_by(CustomerTaskRecord.created_at.desc()).first()
@@ -2205,6 +2245,201 @@ async def get_data_matching(
         total=total,
         page=page,
         size=size
+    )
+
+@app.get("/data-matching/export")
+async def export_data_matching(
+    role: Optional[str] = None,
+    project: Optional[str] = None,
+    production_line: Optional[str] = None,
+    settlement_period: Optional[str] = None,
+    comparison_result: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """导出数据匹配结果为Excel"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以导出数据匹配")
+
+    # 调试信息
+    print(f"Data matching export API called with params: role={role}, project={project}, production_line={production_line}, settlement_period={settlement_period}, comparison_result={comparison_result}")
+
+    # 筛选验收数据（制作、质检、验收角色）
+    acceptance_query = db.query(AcceptanceData)
+    if settlement_period:
+        # 支持多选，用逗号分隔
+        periods = [p.strip() for p in settlement_period.split(',') if p.strip()]
+        if len(periods) == 1:
+            acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period == periods[0])
+        else:
+            acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period.in_(periods))
+    if project:
+        # 支持多选，用逗号分隔
+        projects = [p.strip() for p in project.split(',') if p.strip()]
+        if len(projects) == 1:
+            acceptance_query = acceptance_query.filter(AcceptanceData.project == projects[0])
+        else:
+            acceptance_query = acceptance_query.filter(AcceptanceData.project.in_(projects))
+    if role:
+        # 支持多选，用逗号分隔
+        roles = [r.strip() for r in role.split(',') if r.strip()]
+        if len(roles) == 1:
+            acceptance_query = acceptance_query.filter(AcceptanceData.role == roles[0])
+        else:
+            acceptance_query = acceptance_query.filter(AcceptanceData.role.in_(roles))
+
+    acceptance_data = acceptance_query.all()
+
+    # 收集所有匹配结果
+    export_data = []
+
+    # 对每条验收数据进行匹配
+    for acceptance in acceptance_data:
+        # 根据验收数据的项目匹配到作业人员数据的产线，通过任务ID进行匹配
+        worker_record = db.query(CustomerTaskRecord).filter(
+            CustomerTaskRecord.project_id == acceptance.task_id  # 项目ID匹配任务ID
+        )
+
+        if production_line:
+            # 支持多选，用逗号分隔
+            lines = [l.strip() for l in production_line.split(',') if l.strip()]
+            if len(lines) == 1:
+                worker_record = worker_record.filter(CustomerTaskRecord.production_line == lines[0])
+            else:
+                worker_record = worker_record.filter(CustomerTaskRecord.production_line.in_(lines))
+
+        # 按创建时间倒序，取第一条记录（最新的）
+        worker_record = worker_record.order_by(CustomerTaskRecord.created_at.desc()).first()
+
+        if worker_record:
+            # 找到匹配的数据
+            box_elements = worker_record.box_elements or 0
+            settlement_quantity = acceptance.settlement_quantity or 0
+            difference = box_elements - settlement_quantity
+
+            # 判断哪一方更多
+            if difference > 0:
+                result = "框要素数多于验收量"
+                acceptance_higher = False
+            elif difference < 0:
+                result = "验收量多于框要素数"
+                acceptance_higher = True
+            else:
+                result = "完全匹配"
+                acceptance_higher = None
+
+            # 根据对比结果进行筛选
+            if comparison_result:
+                if comparison_result == "equal" and difference != 0:
+                    continue
+                elif comparison_result == "worker_higher" and difference <= 0:
+                    continue
+                elif comparison_result == "acceptance_higher" and difference >= 0:
+                    continue
+
+            # 添加到导出数据
+            export_data.append({
+                "结算周期": acceptance.settlement_period,
+                "项目": acceptance.project,
+                "任务ID": acceptance.task_id,
+                "验收角色": acceptance.role,
+                "验收人员": acceptance.employee_name,
+                "验收结算量": settlement_quantity,
+                "作业产线": worker_record.production_line,
+                "作业员": worker_record.worker,
+                "任务编码": worker_record.task_code,
+                "框要素数": box_elements,
+                "差值": difference,
+                "对比结果": result,
+                "匹配状态": "完全匹配" if difference == 0 else "存在差异"
+            })
+
+    # 创建Excel文件
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "数据匹配结果"
+
+    # 设置标题
+    title_period = f"所有周期" if not settlement_period else settlement_period
+    ws.merge_cells('A1:M1')
+    ws['A1'] = f"数据匹配结果导出 - {title_period}"
+    ws['A1'].font = Font(size=16, bold=True)
+    ws['A1'].alignment = Alignment(horizontal='center')
+
+    # 设置表头
+    headers = [
+        "结算周期", "项目", "任务ID", "验收角色", "验收人员", "验收结算量",
+        "作业产线", "作业员", "任务编码", "框要素数", "差值", "对比结果", "匹配状态"
+    ]
+
+    for col, header in enumerate(headers, 1):
+        cell = ws.cell(row=2, column=col, value=header)
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill(start_color="CCCCCC", end_color="CCCCCC", fill_type="solid")
+        cell.alignment = Alignment(horizontal='center')
+
+    # 填充数据
+    for idx, data in enumerate(export_data, 1):
+        row = idx + 2
+        ws.cell(row=row, column=1, value=data["结算周期"])
+        ws.cell(row=row, column=2, value=data["项目"])
+        ws.cell(row=row, column=3, value=data["任务ID"])
+        ws.cell(row=row, column=4, value=data["验收角色"])
+        ws.cell(row=row, column=5, value=data["验收人员"])
+        ws.cell(row=row, column=6, value=data["验收结算量"])
+        ws.cell(row=row, column=7, value=data["作业产线"])
+        ws.cell(row=row, column=8, value=data["作业员"])
+        ws.cell(row=row, column=9, value=data["任务编码"])
+        ws.cell(row=row, column=10, value=data["框要素数"])
+        ws.cell(row=row, column=11, value=data["差值"])
+        ws.cell(row=row, column=12, value=data["对比结果"])
+        ws.cell(row=row, column=13, value=data["匹配状态"])
+
+        # 根据匹配状态设置行颜色
+        if data["差值"] == 0:
+            for col in range(1, 14):
+                cell = ws.cell(row=row, column=col)
+                cell.fill = PatternFill(start_color="90EE90", end_color="90EE90", fill_type="solid")  # 浅绿色
+        elif data["差值"] > 0:
+            for col in range(1, 14):
+                cell = ws.cell(row=row, column=col)
+                cell.fill = PatternFill(start_color="FFB6C1", end_color="FFB6C1", fill_type="solid")  # 浅红色
+        else:
+            for col in range(1, 14):
+                cell = ws.cell(row=row, column=col)
+                cell.fill = PatternFill(start_color="FFE4B5", end_color="FFE4B5", fill_type="solid")  # 浅橙色
+
+    # 调整列宽
+    column_widths = [12, 20, 15, 10, 12, 12, 15, 12, 15, 10, 8, 15, 10]
+    for col, width in enumerate(column_widths, 1):
+        ws.column_dimensions[chr(64 + col)].width = width
+
+    # 添加统计信息
+    stats_row = len(export_data) + 4
+    total_count = len(export_data)
+    equal_count = sum(1 for item in export_data if item["差值"] == 0)
+    worker_higher_count = sum(1 for item in export_data if item["差值"] > 0)
+    acceptance_higher_count = sum(1 for item in export_data if item["差值"] < 0)
+
+    ws.cell(row=stats_row, column=1, value="统计信息:").font = Font(bold=True)
+    ws.cell(row=stats_row + 1, column=1, value=f"总匹配数: {total_count}")
+    ws.cell(row=stats_row + 2, column=1, value=f"完全匹配数: {equal_count}")
+    ws.cell(row=stats_row + 3, column=1, value=f"框要素数多于验收量: {worker_higher_count}")
+    ws.cell(row=stats_row + 4, column=1, value=f"验收量多于框要素数: {acceptance_higher_count}")
+
+    # 保存为Excel文件
+    excel_file = BytesIO()
+    wb.save(excel_file)
+    excel_file.seek(0)
+
+    # 生成文件名
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"data_matching_export_{timestamp}.xlsx"
+
+    return StreamingResponse(
+        excel_file,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
 
 if __name__ == "__main__":

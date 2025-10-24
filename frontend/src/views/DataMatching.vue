@@ -55,7 +55,10 @@
             v-model="filters.settlement_period"
             placeholder="请选择结算周期"
             clearable
-            style="width: 150px"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            style="width: 200px"
             filterable
           >
             <el-option
@@ -71,7 +74,10 @@
             v-model="filters.role"
             placeholder="请选择角色"
             clearable
-            style="width: 150px"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            style="width: 180px"
           >
             <el-option
               v-for="role in filterOptions.roles"
@@ -86,7 +92,10 @@
             v-model="filters.project"
             placeholder="请选择项目"
             clearable
-            style="width: 200px"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            style="width: 250px"
             filterable
           >
             <el-option
@@ -102,7 +111,10 @@
             v-model="filters.production_line"
             placeholder="请选择产线"
             clearable
-            style="width: 200px"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            style="width: 250px"
             filterable
           >
             <el-option
@@ -349,14 +361,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Connection, TrendCharts, DataLine, Search, Refresh, Download, Check
 } from '@element-plus/icons-vue'
-import { dataMatchingApi, dataMatchingFiltersApi, dataMatchingStatisticsApi } from '../api/dataMatching'
+import { dataMatchingApi, dataMatchingFiltersApi, dataMatchingStatisticsApi, dataMatchingExportApi } from '../api/dataMatching'
 
 // 筛选条件
 const filters = ref({
-  role: '',
-  project: '',
-  production_line: '',
-  settlement_period: '',
+  role: [],
+  project: [],
+  production_line: [],
+  settlement_period: [],
   comparison_result: ''
 })
 
@@ -411,10 +423,10 @@ const getFilterOptions = async () => {
 const getStatistics = async () => {
   try {
     const response = await dataMatchingStatisticsApi({
-      role: filters.value.role,
-      project: filters.value.project,
-      production_line: filters.value.production_line,
-      settlement_period: filters.value.settlement_period,
+      role: filters.value.role.length > 0 ? filters.value.role.join(',') : undefined,
+      project: filters.value.project.length > 0 ? filters.value.project.join(',') : undefined,
+      production_line: filters.value.production_line.length > 0 ? filters.value.production_line.join(',') : undefined,
+      settlement_period: filters.value.settlement_period.length > 0 ? filters.value.settlement_period.join(',') : undefined,
       comparison_result: filters.value.comparison_result
     })
     statistics.value = response.data
@@ -428,10 +440,10 @@ const getMatchingData = async () => {
   loading.value = true
   try {
     const params = {
-      role: filters.value.role,
-      project: filters.value.project,
-      production_line: filters.value.production_line,
-      settlement_period: filters.value.settlement_period,
+      role: filters.value.role.length > 0 ? filters.value.role.join(',') : undefined,
+      project: filters.value.project.length > 0 ? filters.value.project.join(',') : undefined,
+      production_line: filters.value.production_line.length > 0 ? filters.value.production_line.join(',') : undefined,
+      settlement_period: filters.value.settlement_period.length > 0 ? filters.value.settlement_period.join(',') : undefined,
       comparison_result: filters.value.comparison_result,
       page: pagination.page,
       size: pagination.size
@@ -457,10 +469,10 @@ const handleSearch = () => {
 
 // 重置
 const handleReset = () => {
-  filters.value.role = ''
-  filters.value.project = ''
-  filters.value.production_line = ''
-  filters.value.settlement_period = ''
+  filters.value.role = []
+  filters.value.project = []
+  filters.value.production_line = []
+  filters.value.settlement_period = []
   filters.value.comparison_result = ''
   pagination.page = 1
   getMatchingData()
@@ -501,8 +513,53 @@ const getResultType = (acceptanceHigher, difference = null) => {
 }
 
 // 导出Excel
-const exportToExcel = () => {
-  ElMessage.info('导出功能开发中...')
+const exportToExcel = async () => {
+  try {
+    ElMessage.info('正在准备导出数据...')
+
+    // 构建导出参数
+    const exportParams = {
+      role: filters.value.role.length > 0 ? filters.value.role.join(',') : undefined,
+      project: filters.value.project.length > 0 ? filters.value.project.join(',') : undefined,
+      production_line: filters.value.production_line.length > 0 ? filters.value.production_line.join(',') : undefined,
+      settlement_period: filters.value.settlement_period.length > 0 ? filters.value.settlement_period.join(',') : undefined,
+      comparison_result: filters.value.comparison_result
+    }
+
+    const response = await dataMatchingExportApi(exportParams)
+
+    // 创建下载链接
+    const blob = new Blob([response.data], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    })
+
+    // 从响应头获取文件名，如果没有则使用默认名称
+    const contentDisposition = response.headers['content-disposition']
+    let filename = '数据匹配结果导出.xlsx'
+
+    if (contentDisposition) {
+      const filenameMatch = contentDisposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/)
+      if (filenameMatch && filenameMatch[1]) {
+        filename = filenameMatch[1].replace(/['"]/g, '')
+      }
+    }
+
+    const url = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+
+    // 清理
+    document.body.removeChild(link)
+    window.URL.revokeObjectURL(url)
+
+    ElMessage.success('导出成功！')
+  } catch (error) {
+    console.error('导出失败:', error)
+    ElMessage.error('导出失败，请重试')
+  }
 }
 
 // 页面加载时初始化
