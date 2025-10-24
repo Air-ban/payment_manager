@@ -31,6 +31,10 @@
             <el-icon><Files /></el-icon>
             <span>客户数据</span>
           </el-menu-item>
+          <el-menu-item index="/data-matching" v-if="userStore.userInfo?.role === 'admin'">
+            <el-icon><Connection /></el-icon>
+            <span>查询匹配</span>
+          </el-menu-item>
           <el-menu-item index="/salary-records">
             <el-icon><Document /></el-icon>
             <span>薪资记录</span>
@@ -83,7 +87,7 @@
 <script setup>
 import { useUserStore } from './stores/user'
 import { useRouter } from 'vue-router'
-import { SwitchButton, DataAnalysis, Upload, Document, Setting, User, Download, OfficeBuilding, Clock, Tools, Files } from '@element-plus/icons-vue'
+import { SwitchButton, DataAnalysis, Upload, Document, Setting, User, Download, OfficeBuilding, Clock, Tools, Files, Connection } from '@element-plus/icons-vue'
 import { onMounted } from 'vue'
 
 const userStore = useUserStore()

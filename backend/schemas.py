@@ -165,3 +165,58 @@ class AcceptanceDataResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+# 数据匹配相关Schema
+class DataMatchingRequest(BaseModel):
+    role: Optional[str] = None
+    project: Optional[str] = None
+    production_line: Optional[str] = None
+    settlement_period: Optional[str] = None
+    page: int = 1
+    size: int = 20
+
+class AcceptanceDataMatch(BaseModel):
+    id: int
+    settlementPeriod: str
+    project: str
+    taskId: str
+    role: str
+    employeeName: str
+    settlementQuantity: float
+    createdAt: datetime
+
+class WorkerDataMatch(BaseModel):
+    taskCode: str
+    projectId: str
+    productionLine: str
+    boxElements: Optional[int] = 0
+    worker: Optional[str] = ""
+
+class ComparisonResult(BaseModel):
+    difference: float
+    result: str
+    acceptanceHigher: Optional[bool] = None
+
+class DataMatchingItem(BaseModel):
+    acceptanceData: AcceptanceDataMatch
+    workerData: WorkerDataMatch
+    comparison: ComparisonResult
+
+class DataMatchingResponse(BaseModel):
+    items: list[DataMatchingItem]
+    total: int
+    page: int
+    size: int
+
+class DataMatchingStatistics(BaseModel):
+    totalMatches: int
+    acceptanceHigherCount: int
+    workerHigherCount: int
+    equalCount: int
+    averageDifference: float
+
+class DataMatchingFilters(BaseModel):
+    roles: list[str]
+    projects: list[str]
+    settlementPeriods: list[str]
+    productionLines: list[str]

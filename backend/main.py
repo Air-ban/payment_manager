@@ -15,7 +15,7 @@ import uuid
 
 from database import get_db
 from models import User, SalaryRecord, Project, Department, SystemSettings, Role, EmployeeLevelRate, UploadedFile, CustomerTaskRecord, AcceptanceData
-from schemas import UserCreate, UserResponse, ProjectCreate, ProjectResponse, SalaryRecordResponse, DepartmentCreate, DepartmentResponse, SystemSettingsResponse, EmployeeLevelRateResponse, EmployeeLevelRateUpdate, UploadedFileResponse, CustomerTaskRecordResponse, FileUploadResponse, AcceptanceDataResponse
+from schemas import UserCreate, UserResponse, ProjectCreate, ProjectResponse, SalaryRecordResponse, DepartmentCreate, DepartmentResponse, SystemSettingsResponse, EmployeeLevelRateResponse, EmployeeLevelRateUpdate, UploadedFileResponse, CustomerTaskRecordResponse, FileUploadResponse, AcceptanceDataResponse, DataMatchingRequest, DataMatchingResponse, DataMatchingStatistics, DataMatchingFilters
 from auth import authenticate_user, create_access_token, get_current_user, get_password_hash
 from utils import parse_excel_data
 
@@ -1968,6 +1968,214 @@ async def get_acceptance_data_filters(
         "roles": sorted(roles),
         "projects": sorted(projects)
     }
+
+# 数据匹配相关API
+@app.get("/data-matching/filters", response_model=DataMatchingFilters)
+async def get_data_matching_filters(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取数据匹配的筛选选项"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看数据匹配")
+
+    # 获取验收数据的角色列表
+    acceptance_roles = db.query(AcceptanceData.role).distinct().all()
+    roles = [role[0] for role in acceptance_roles if role[0]]
+
+    # 获取验收数据的项目列表
+    acceptance_projects = db.query(AcceptanceData.project).distinct().all()
+    projects = [project[0] for project in acceptance_projects if project[0]]
+
+    # 获取验收数据的结算周期列表
+    settlement_periods = db.query(AcceptanceData.settlement_period).distinct().all()
+    settlement_periods = [sp[0] for sp in settlement_periods if sp[0]]
+
+    # 获取作业人员数据的产线列表
+    production_lines = db.query(CustomerTaskRecord.production_line).distinct().all()
+    production_lines = [line[0] for line in production_lines if line[0] and line[0].strip()]
+
+    return DataMatchingFilters(
+        roles=sorted(roles),
+        projects=sorted(projects),
+        settlementPeriods=sorted(settlement_periods),
+        productionLines=sorted(production_lines)
+    )
+
+@app.get("/data-matching/statistics", response_model=DataMatchingStatistics)
+async def get_data_matching_statistics(
+    role: Optional[str] = None,
+    project: Optional[str] = None,
+    production_line: Optional[str] = None,
+    settlement_period: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取数据匹配的统计信息"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看数据匹配统计")
+
+    # 筛选验收数据（制作、质检、验收角色）
+    acceptance_query = db.query(AcceptanceData)
+    if settlement_period:
+        acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period == settlement_period)
+    if project:
+        acceptance_query = acceptance_query.filter(AcceptanceData.project == project)
+    if role:
+        acceptance_query = acceptance_query.filter(AcceptanceData.role == role)
+
+    acceptance_data = acceptance_query.all()
+
+    total_matches = 0
+    acceptance_higher_count = 0
+    worker_higher_count = 0
+    equal_count = 0
+    total_difference = 0
+
+    # 对每条验收数据进行匹配
+    for acceptance in acceptance_data:
+        # 根据验收数据的项目匹配到作业人员数据的产线，通过任务ID进行匹配
+        # 为每个任务编码只取一条记录（最新的一条），避免重复匹配
+        worker_record = db.query(CustomerTaskRecord).filter(
+            CustomerTaskRecord.project_id == acceptance.task_id  # 项目ID匹配任务ID
+        )
+
+        if production_line:
+            worker_record = worker_record.filter(CustomerTaskRecord.production_line == production_line)
+
+        # 按创建时间倒序，取第一条记录（最新的）
+        worker_record = worker_record.order_by(CustomerTaskRecord.created_at.desc()).first()
+
+        if worker_record:
+            # 找到匹配的数据
+            box_elements = worker_record.box_elements or 0
+            settlement_quantity = acceptance.settlement_quantity or 0
+
+            difference = box_elements - settlement_quantity
+
+            if difference > 0:
+                worker_higher_count += 1
+            elif difference < 0:
+                acceptance_higher_count += 1
+            else:
+                equal_count += 1
+
+            total_difference += abs(difference)
+            total_matches += 1
+
+    # 计算平均差值
+    average_difference = round(total_difference / total_matches, 2) if total_matches > 0 else 0
+
+    return DataMatchingStatistics(
+        totalMatches=total_matches,
+        acceptanceHigherCount=acceptance_higher_count,
+        workerHigherCount=worker_higher_count,
+        equalCount=equal_count,
+        averageDifference=average_difference
+    )
+
+@app.get("/data-matching", response_model=DataMatchingResponse)
+async def get_data_matching(
+    role: Optional[str] = None,
+    project: Optional[str] = None,
+    production_line: Optional[str] = None,
+    settlement_period: Optional[str] = None,
+    page: int = 1,
+    size: int = 20,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取数据匹配结果"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看数据匹配")
+
+    # 筛选验收数据（制作、质检、验收角色）
+    acceptance_query = db.query(AcceptanceData)
+    if settlement_period:
+        acceptance_query = acceptance_query.filter(AcceptanceData.settlement_period == settlement_period)
+    if project:
+        acceptance_query = acceptance_query.filter(AcceptanceData.project == project)
+    if role:
+        acceptance_query = acceptance_query.filter(AcceptanceData.role == role)
+
+    acceptance_data = acceptance_query.all()
+
+    matched_items = []
+
+    # 对每条验收数据进行匹配
+    for acceptance in acceptance_data:
+        # 根据验收数据的项目匹配到作业人员数据的产线，通过任务ID进行匹配
+        # 为每个任务编码只取一条记录（最新的一条），避免重复匹配
+        worker_record = db.query(CustomerTaskRecord).filter(
+            CustomerTaskRecord.project_id == acceptance.task_id  # 项目ID匹配任务ID
+        )
+
+        if production_line:
+            worker_record = worker_record.filter(CustomerTaskRecord.production_line == production_line)
+
+        # 按创建时间倒序，取第一条记录（最新的）
+        worker_record = worker_record.order_by(CustomerTaskRecord.created_at.desc()).first()
+
+        if worker_record:
+            # 找到匹配的数据
+            box_elements = worker_record.box_elements or 0
+            settlement_quantity = acceptance.settlement_quantity or 0
+
+            difference = box_elements - settlement_quantity
+
+            # 确定对比结果
+            if difference > 0:
+                result = "框要素数多于验收量"
+                acceptance_higher = False
+            elif difference < 0:
+                result = "验收量多于框要素数"
+                acceptance_higher = True
+            else:
+                result = "验收量等于框要素数"
+                acceptance_higher = None
+
+            # 构建匹配项
+            matched_item = {
+                "acceptanceData": {
+                    "id": acceptance.id,
+                    "settlementPeriod": acceptance.settlement_period,
+                    "project": acceptance.project,
+                    "taskId": acceptance.task_id,
+                    "role": acceptance.role,
+                    "employeeName": acceptance.employee_name,
+                    "settlementQuantity": acceptance.settlement_quantity,
+                    "createdAt": acceptance.created_at
+                },
+                "workerData": {
+                    "taskCode": worker_record.task_code,
+                    "projectId": worker_record.project_id,
+                    "productionLine": worker_record.production_line,
+                    "boxElements": worker_record.box_elements or 0,
+                    "worker": worker_record.worker
+                },
+                "comparison": {
+                    "difference": difference,
+                    "result": result,
+                    "acceptanceHigher": acceptance_higher
+                }
+            }
+
+            matched_items.append(matched_item)
+
+    # 计算总数
+    total = len(matched_items)
+
+    # 分页处理
+    start_index = (page - 1) * size
+    end_index = start_index + size
+    paginated_items = matched_items[start_index:end_index]
+
+    return DataMatchingResponse(
+        items=paginated_items,
+        total=total,
+        page=page,
+        size=size
+    )
 
 if __name__ == "__main__":
     import uvicorn

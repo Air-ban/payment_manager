@@ -86,6 +86,12 @@ const routes = [
     meta: { requiresAuth: true, requiresLeader: true }
   },
   {
+    path: '/data-matching',
+    name: 'DataMatching',
+    component: () => import('../views/DataMatching.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true }
+  },
+  {
     path: '/',
     redirect: '/login'
   }
