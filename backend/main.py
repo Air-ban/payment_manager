@@ -1991,9 +1991,19 @@ async def get_data_matching_filters(
     settlement_periods = db.query(AcceptanceData.settlement_period).distinct().all()
     settlement_periods = [sp[0] for sp in settlement_periods if sp[0]]
 
-    # 获取作业人员数据的产线列表
-    production_lines = db.query(CustomerTaskRecord.production_line).distinct().all()
-    production_lines = [line[0] for line in production_lines if line[0] and line[0].strip()]
+    # 获取作业人员数据的产线列表（只从有匹配的验收数据对应的作业记录中获取）
+    # 获取所有验收数据的task_id
+    acceptance_task_ids = db.query(AcceptanceData.task_id).distinct().all()
+    task_ids = [task_id[0] for task_id in acceptance_task_ids if task_id[0]]
+
+    if task_ids:
+        # 只从这些task_id对应的作业记录中获取产线
+        production_lines = db.query(CustomerTaskRecord.production_line).filter(
+            CustomerTaskRecord.project_id.in_(task_ids)
+        ).distinct().all()
+        production_lines = [line[0] for line in production_lines if line[0] and line[0].strip()]
+    else:
+        production_lines = []
 
     return DataMatchingFilters(
         roles=sorted(roles),
