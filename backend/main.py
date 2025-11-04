@@ -1376,7 +1376,8 @@ async def upload_customer_data(
                 success=True,
                 message=f"成功上传并解析 {record_count} 条记录",
                 file_id=uploaded_file.id,
-                records_count=record_count
+                records_count=record_count,
+                original_filename=uploaded_file.original_filename
             )
 
         except Exception as e:
@@ -1863,7 +1864,8 @@ async def upload_acceptance_data(
                 success=True,
                 message=f"成功上传并解析 {record_count} 条验收数据记录",
                 file_id=uploaded_file.id,
-                records_count=record_count
+                records_count=record_count,
+                original_filename=uploaded_file.original_filename
             )
 
         except Exception as e:
@@ -2593,7 +2595,8 @@ async def upload_company_settlement_data(
                 success=True,
                 message=message,
                 file_id=uploaded_file.id,
-                records_count=record_count
+                records_count=record_count,
+                original_filename=uploaded_file.original_filename
             )
 
         except Exception as e:
@@ -2842,7 +2845,8 @@ async def upload_customer_settlement_cycle(
                 success=True,
                 message=f"成功上传并解析 {total_record_count} 条客户结算周期记录",
                 file_id=uploaded_file.id,
-                records_count=total_record_count
+                records_count=total_record_count,
+                original_filename=uploaded_file.original_filename
             )
 
         except Exception as e:

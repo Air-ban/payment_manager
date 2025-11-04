@@ -151,6 +151,7 @@ class FileUploadResponse(BaseModel):
     message: str
     file_id: Optional[int] = None
     records_count: Optional[int] = None
+    original_filename: Optional[str] = None
 
 class AcceptanceDataResponse(BaseModel):
     id: int
