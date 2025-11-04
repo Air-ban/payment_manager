@@ -80,6 +80,18 @@ const routes = [
     meta: { requiresAuth: true, requiresAdmin: true }
   },
   {
+    path: '/company-settlement-upload',
+    name: 'CompanySettlementUpload',
+    component: () => import('../views/CompanySettlementUpload.vue'),
+    meta: { requiresAuth: true, requiresLeader: true }
+  },
+  {
+    path: '/customer-settlement-cycle',
+    name: 'CustomerSettlementCycle',
+    component: () => import('../views/CustomerSettlementCycle.vue'),
+    meta: { requiresAuth: true, requiresLeader: true }
+  },
+  {
     path: '/customer-data',
     name: 'CustomerData',
     component: () => import('../views/CustomerData.vue'),

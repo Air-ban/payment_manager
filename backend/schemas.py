@@ -221,3 +221,30 @@ class DataMatchingFilters(BaseModel):
     projects: list[str]
     settlementPeriods: list[str]
     productionLines: list[str]
+
+class CompanySettlementDataResponse(BaseModel):
+    id: int
+    settlement_period: str  # 结算周期 (A列)
+    department: str  # 部门 (B列)
+    production_line: str  # 产线 (C列)
+    project_id: str  # 项目ID (D列)
+    role: str  # 角色 (E列)
+    employee_name: str  # 姓名 (F列)
+    settlement_quantity: float  # 结算量 (G列)
+    upload_file_id: int
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+class CustomerSettlementCycleResponse(BaseModel):
+    id: int
+    project_id: str  # 项目ID (A列)
+    production_line: str  # 产线 (B列)
+    month: str  # 月份 (C列)
+    data_type: str  # 数据类型: "生产" 或 "验收"
+    upload_file_id: int
+    created_at: datetime
+
+    class Config:
+        from_attributes = True

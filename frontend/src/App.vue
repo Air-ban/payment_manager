@@ -27,6 +27,14 @@
             <el-icon><Upload /></el-icon>
             <span>数据上传</span>
           </el-menu-item>
+          <el-menu-item index="/company-settlement-upload" v-if="userStore.userInfo?.is_leader || userStore.userInfo?.role === 'admin'">
+            <el-icon><Upload /></el-icon>
+            <span>公司结算</span>
+          </el-menu-item>
+          <el-menu-item index="/customer-settlement-cycle" v-if="userStore.userInfo?.is_leader || userStore.userInfo?.role === 'admin'">
+            <el-icon><Calendar /></el-icon>
+            <span>客户结算周期</span>
+          </el-menu-item>
           <el-menu-item index="/customer-data" v-if="userStore.userInfo?.is_leader || userStore.userInfo?.role === 'admin'">
             <el-icon><Files /></el-icon>
             <span>客户数据</span>
@@ -87,7 +95,7 @@
 <script setup>
 import { useUserStore } from './stores/user'
 import { useRouter } from 'vue-router'
-import { SwitchButton, DataAnalysis, Upload, Document, Setting, User, Download, OfficeBuilding, Clock, Tools, Files, Connection } from '@element-plus/icons-vue'
+import { SwitchButton, DataAnalysis, Upload, Document, Setting, User, Download, OfficeBuilding, Clock, Tools, Files, Connection, Calendar } from '@element-plus/icons-vue'
 import { onMounted } from 'vue'
 
 const userStore = useUserStore()

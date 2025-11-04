@@ -92,6 +92,42 @@ def migrate_database():
         new_salary_columns = [column[1] for column in cursor.fetchall()]
         print(f"更新后的salary_records表字段: {new_salary_columns}")
         
+        # 检查company_settlement_data表是否存在
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='company_settlement_data'")
+        table_exists = cursor.fetchone()
+        
+        if not table_exists:
+            print("正在创建company_settlement_data表...")
+            cursor.execute("""
+                CREATE TABLE company_settlement_data (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    settlement_period VARCHAR(100) NOT NULL,
+                    department VARCHAR(100) NOT NULL,
+                    production_line VARCHAR(100),
+                    project_id VARCHAR(100) NOT NULL,
+                    role VARCHAR(50),
+                    employee_name VARCHAR(100),
+                    settlement_quantity REAL NOT NULL,
+                    upload_file_id INTEGER,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (upload_file_id) REFERENCES uploaded_files (id)
+                )
+            """)
+            
+            # 创建索引
+            cursor.execute("CREATE INDEX idx_company_settlement_period ON company_settlement_data(settlement_period)")
+            cursor.execute("CREATE INDEX idx_company_department ON company_settlement_data(department)")
+            cursor.execute("CREATE INDEX idx_company_project_id ON company_settlement_data(project_id)")
+            cursor.execute("CREATE INDEX idx_company_employee_name ON company_settlement_data(employee_name)")
+            
+            print("company_settlement_data表创建完成")
+        else:
+            print("company_settlement_data表已存在")
+            # 检查表结构
+            cursor.execute("PRAGMA table_info(company_settlement_data)")
+            company_columns = [column[1] for column in cursor.fetchall()]
+            print(f"当前company_settlement_data表字段: {company_columns}")
+        
         conn.commit()
         print("数据库迁移完成")
         

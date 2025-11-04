@@ -1,5 +1,5 @@
 from database import engine, Base
-from models import User, Project, SalaryRecord, Department, SystemSettings, EmployeeLevelRate, UploadedFile, CustomerTaskRecord
+from models import User, Project, SalaryRecord, Department, SystemSettings, EmployeeLevelRate, UploadedFile, CustomerTaskRecord, AcceptanceData, CompanySettlementData, CustomerSettlementCycle
 from auth import get_password_hash
 from models import Role
 

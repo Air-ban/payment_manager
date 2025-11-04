@@ -14,8 +14,8 @@ import os
 import uuid
 
 from database import get_db
-from models import User, SalaryRecord, Project, Department, SystemSettings, Role, EmployeeLevelRate, UploadedFile, CustomerTaskRecord, AcceptanceData
-from schemas import UserCreate, UserResponse, ProjectCreate, ProjectResponse, SalaryRecordResponse, DepartmentCreate, DepartmentResponse, SystemSettingsResponse, EmployeeLevelRateResponse, EmployeeLevelRateUpdate, UploadedFileResponse, CustomerTaskRecordResponse, FileUploadResponse, AcceptanceDataResponse, DataMatchingRequest, DataMatchingResponse, DataMatchingStatistics, DataMatchingFilters
+from models import User, SalaryRecord, Project, Department, SystemSettings, Role, EmployeeLevelRate, UploadedFile, CustomerTaskRecord, AcceptanceData, CompanySettlementData, CustomerSettlementCycle
+from schemas import UserCreate, UserResponse, ProjectCreate, ProjectResponse, SalaryRecordResponse, DepartmentCreate, DepartmentResponse, SystemSettingsResponse, EmployeeLevelRateResponse, EmployeeLevelRateUpdate, UploadedFileResponse, CustomerTaskRecordResponse, FileUploadResponse, AcceptanceDataResponse, DataMatchingRequest, DataMatchingResponse, DataMatchingStatistics, DataMatchingFilters, CompanySettlementDataResponse, CustomerSettlementCycleResponse
 from auth import authenticate_user, create_access_token, get_current_user, get_password_hash
 from utils import parse_excel_data
 
@@ -2451,6 +2451,502 @@ async def export_data_matching(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
+
+@app.post("/upload-company-settlement-data", response_model=FileUploadResponse)
+async def upload_company_settlement_data(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """上传公司结算数据Excel文件"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="只有管理员或负责人可以上传数据")
+
+    if not file.filename.endswith(('.xlsx', '.xls')):
+        raise HTTPException(status_code=400, detail="请上传Excel文件")
+
+    try:
+        # 创建上传目录
+        upload_dir = "uploads/company_settlement"
+        if not os.path.exists(upload_dir):
+            os.makedirs(upload_dir)
+
+        # 生成唯一文件名
+        file_extension = os.path.splitext(file.filename)[1]
+        unique_filename = f"{uuid.uuid4()}{file_extension}"
+        file_path = os.path.join(upload_dir, unique_filename)
+
+        # 保存文件
+        contents = await file.read()
+        with open(file_path, "wb") as buffer:
+            buffer.write(contents)
+
+        # 创建文件记录
+        uploaded_file = UploadedFile(
+            filename=unique_filename,
+            original_filename=file.filename,
+            file_path=file_path,
+            file_size=len(contents),
+            uploader_id=current_user.id
+        )
+        db.add(uploaded_file)
+        db.commit()
+        db.refresh(uploaded_file)
+
+        # 解析Excel文件
+        try:
+            print(f"Reading Excel file: {file_path}")
+            df = pd.read_excel(file_path, sheet_name=0, engine='openpyxl')
+            print(f"Excel columns found: {list(df.columns)}")
+            print(f"Excel shape: {df.shape}")
+
+            # 检查必要的列
+            # 支持两种列名格式：字母列名（A, B, C...）或中文列名（结算周期, 部门, 产线...）
+            letter_columns = ['A', 'B', 'C', 'D', 'E', 'F', 'G']
+            chinese_columns = ['结算周期', '部门', '产线', '项目ID', '角色', '姓名', '结算量']
+            
+            # 检查是否使用字母列名
+            use_letter_columns = all(col in df.columns for col in letter_columns)
+            # 检查是否使用中文列名
+            use_chinese_columns = all(col in df.columns for col in chinese_columns)
+            
+            if not use_letter_columns and not use_chinese_columns:
+                raise HTTPException(status_code=400, detail="Excel文件列名格式不正确，请使用字母列名（A, B, C...）或中文列名（结算周期, 部门, 产线...）")
+            
+            # 根据列名格式确定使用的列名映射
+            if use_letter_columns:
+                column_mapping = {
+                    'settlement_period': 'A',
+                    'department': 'B',
+                    'production_line': 'C',
+                    'project_id': 'D',
+                    'role': 'E',
+                    'employee_name': 'F',
+                    'settlement_quantity': 'G'
+                }
+            else:
+                column_mapping = {
+                    'settlement_period': '结算周期',
+                    'department': '部门',
+                    'production_line': '产线',
+                    'project_id': '项目ID',
+                    'role': '角色',
+                    'employee_name': '姓名',
+                    'settlement_quantity': '结算量'
+                }
+
+            # 处理数据
+            record_count = 0
+            skipped_count = 0
+            print(f"Processing {len(df)} rows...")
+            for index, row in df.iterrows():
+                if index % 1000 == 0:  # 每处理1000行打印一次进度
+                    print(f"Processing row {index + 1}/{len(df)}")
+
+                # 跳过项目ID为空的行
+                project_id_col = column_mapping['project_id']
+                if pd.isna(row[project_id_col]) or str(row[project_id_col]).strip() == '':
+                    skipped_count += 1
+                    continue
+
+                # 辅助函数：安全转换浮点数值
+                def safe_float(value, default=0.0):
+                    if pd.isna(value) or value == '' or value == '-':
+                        return default
+                    try:
+                        return float(value)
+                    except (ValueError, TypeError):
+                        return default
+
+                # 辅助函数：安全转换字符串
+                def safe_str(value, default=''):
+                    if pd.isna(value) or value == '' or value == '-':
+                        return default
+                    return str(value).strip()
+
+                # 创建公司结算数据记录
+                settlement_record = CompanySettlementData(
+                    settlement_period=safe_str(row[column_mapping['settlement_period']]),
+                    department=safe_str(row[column_mapping['department']]),
+                    production_line=safe_str(row[column_mapping['production_line']]),
+                    project_id=safe_str(row[column_mapping['project_id']]),
+                    role=safe_str(row[column_mapping['role']]),
+                    employee_name=safe_str(row[column_mapping['employee_name']]),
+                    settlement_quantity=safe_float(row[column_mapping['settlement_quantity']]),
+                    upload_file_id=uploaded_file.id
+                )
+                db.add(settlement_record)
+                record_count += 1
+
+            # 更新文件记录
+            uploaded_file.processed = True
+            uploaded_file.processed_time = datetime.now()
+            uploaded_file.record_count = record_count
+            db.commit()
+
+            message = f"成功上传并解析 {record_count} 条记录"
+            if skipped_count > 0:
+                message += f"，跳过 {skipped_count} 条项目ID为空的记录"
+
+            return FileUploadResponse(
+                success=True,
+                message=message,
+                file_id=uploaded_file.id,
+                records_count=record_count
+            )
+
+        except Exception as e:
+            # 如果解析失败，删除已上传的文件
+            if os.path.exists(file_path):
+                os.remove(file_path)
+            db.delete(uploaded_file)
+            db.commit()
+            import traceback
+            error_detail = f"Excel文件解析失败: {str(e)}\n{traceback.format_exc()}"
+            print(f"Upload error: {error_detail}")  # 添加控制台日志
+            raise HTTPException(status_code=400, detail=error_detail)
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"文件上传失败: {str(e)}")
+
+@app.get("/company-settlement-data")
+async def get_company_settlement_data(
+    settlement_period: Optional[str] = None,
+    department: Optional[str] = None,
+    production_line: Optional[str] = None,
+    project_id: Optional[str] = None,
+    role: Optional[str] = None,
+    employee_name: Optional[str] = None,
+    file_id: Optional[int] = None,
+    page: int = 1,
+    size: int = 20,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取公司结算数据列表"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="只有管理员或负责人可以查看结算数据")
+
+    query = db.query(CompanySettlementData)
+
+    # 应用筛选条件
+    if settlement_period:
+        query = query.filter(CompanySettlementData.settlement_period == settlement_period)
+    if department:
+        query = query.filter(CompanySettlementData.department == department)
+    if production_line:
+        query = query.filter(CompanySettlementData.production_line == production_line)
+    if project_id:
+        query = query.filter(CompanySettlementData.project_id.contains(project_id))
+    if role:
+        query = query.filter(CompanySettlementData.role == role)
+    if employee_name:
+        query = query.filter(CompanySettlementData.employee_name.contains(employee_name))
+    if file_id:
+        query = query.filter(CompanySettlementData.upload_file_id == file_id)
+
+    # 计算总数
+    total = query.count()
+    
+    # 分页
+    skip = (page - 1) * size
+    records = query.offset(skip).limit(size).all()
+    
+    # 转换为响应格式
+    result = {
+        "items": [
+            {
+                "id": record.id,
+                "settlementPeriod": record.settlement_period,
+                "department": record.department,
+                "productionLine": record.production_line,
+                "projectId": record.project_id,
+                "role": record.role,
+                "employeeName": record.employee_name,
+                "settlementQuantity": record.settlement_quantity,
+                "createdAt": record.created_at
+            }
+            for record in records
+        ],
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": (total + size - 1) // size  # 总页数
+    }
+    
+    # 添加调试信息
+    print(f"Company settlement data query result: {len(records)} records found, total: {total}")
+    
+    return result
+
+@app.get("/company-settlement-data/filters")
+async def get_company_settlement_data_filters(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取公司结算数据的筛选选项"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="只有管理员或负责人可以查看筛选选项")
+
+    # 获取所有唯一的结算周期
+    settlement_periods = db.query(CompanySettlementData.settlement_period).distinct().all()
+    settlement_periods = [sp[0] for sp in settlement_periods if sp[0]]
+    
+    # 获取所有唯一的部门
+    departments = db.query(CompanySettlementData.department).distinct().all()
+    departments = [dept[0] for dept in departments if dept[0]]
+    
+    # 获取所有唯一的产线
+    production_lines = db.query(CompanySettlementData.production_line).distinct().all()
+    production_lines = [line[0] for line in production_lines if line[0]]
+    
+    # 获取所有唯一的角色
+    roles = db.query(CompanySettlementData.role).distinct().all()
+    roles = [role[0] for role in roles if role[0]]
+    
+    return {
+        "settlementPeriods": sorted(settlement_periods),
+        "departments": sorted(departments),
+        "productionLines": sorted(production_lines),
+        "roles": sorted(roles)
+    }
+
+@app.post("/upload-customer-settlement-cycle", response_model=FileUploadResponse)
+async def upload_customer_settlement_cycle(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """上传客户结算周期Excel文件（包含生产和验收两个sheet）"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="只有管理员或负责人可以上传数据")
+
+    if not file.filename.endswith(('.xlsx', '.xls')):
+        raise HTTPException(status_code=400, detail="请上传Excel文件")
+
+    try:
+        # 创建上传目录
+        upload_dir = "uploads/customer_settlement_cycle"
+        if not os.path.exists(upload_dir):
+            os.makedirs(upload_dir)
+
+        # 生成唯一文件名
+        file_extension = os.path.splitext(file.filename)[1]
+        unique_filename = f"{uuid.uuid4()}{file_extension}"
+        file_path = os.path.join(upload_dir, unique_filename)
+
+        # 保存文件
+        contents = await file.read()
+        with open(file_path, "wb") as buffer:
+            buffer.write(contents)
+
+        # 创建文件记录
+        uploaded_file = UploadedFile(
+            filename=unique_filename,
+            original_filename=file.filename,
+            file_path=file_path,
+            file_size=len(contents),
+            uploader_id=current_user.id
+        )
+        db.add(uploaded_file)
+        db.commit()
+        db.refresh(uploaded_file)
+
+        # 解析Excel文件
+        try:
+            print(f"Reading Excel file: {file_path}")
+            
+            # 读取所有sheet
+            df_dict = pd.read_excel(file_path, sheet_name=None, engine='openpyxl')
+            print(f"Excel sheets found: {list(df_dict.keys())}")
+            
+            # 检查是否有生产和验收两个sheet
+            required_sheets = ['生产', '验收']
+            missing_sheets = [sheet for sheet in required_sheets if sheet not in df_dict]
+            if missing_sheets:
+                raise HTTPException(status_code=400, detail=f"Excel文件缺少必要的sheet: {missing_sheets}")
+
+            total_record_count = 0
+            
+            # 处理每个sheet
+            for sheet_name, df in df_dict.items():
+                if sheet_name not in required_sheets:
+                    continue  # 跳过不需要的sheet
+                    
+                print(f"Processing sheet: {sheet_name}")
+                print(f"Sheet columns found: {list(df.columns)}")
+                print(f"Sheet shape: {df.shape}")
+
+                # 检查必要的列（A列：项目ID，B列：产线，C列：月份）
+                # 支持两种列名格式：字母列名或中文列名
+                letter_columns = ['A', 'B', 'C']
+                chinese_columns = ['项目ID', '产线', '月份']
+
+                # 检查是否有字母列名
+                if all(col in df.columns for col in letter_columns):
+                    required_columns = letter_columns
+                    column_mapping = {'A': 'project_id', 'B': 'production_line', 'C': 'month'}
+                # 检查是否有中文列名
+                elif all(col in df.columns for col in chinese_columns):
+                    required_columns = chinese_columns
+                    column_mapping = {'项目ID': 'project_id', '产线': 'production_line', '月份': 'month'}
+                else:
+                    raise HTTPException(status_code=400,
+                        detail=f"Sheet '{sheet_name}' 缺少必要的列。需要以下列名之一：\n"
+                              f"字母列名：{letter_columns}\n"
+                              f"中文列名：{chinese_columns}\n"
+                              f"当前找到的列：{list(df.columns)}")
+
+                # 处理数据
+                sheet_record_count = 0
+                print(f"Processing {len(df)} rows in sheet '{sheet_name}'...")
+                for index, row in df.iterrows():
+                    if index % 1000 == 0:  # 每处理1000行打印一次进度
+                        print(f"Processing row {index + 1}/{len(df)} in sheet '{sheet_name}'")
+
+                    # 获取项目ID列名（根据映射关系）
+                    project_id_col = next(key for key, value in column_mapping.items() if value == 'project_id')
+
+                    # 跳过项目ID为空的行
+                    if pd.isna(row[project_id_col]) or str(row[project_id_col]).strip() == '':
+                        continue
+
+                    # 辅助函数：安全转换字符串
+                    def safe_str(value, default=''):
+                        if pd.isna(value) or value == '' or value == '-':
+                            return default
+                        return str(value).strip()
+
+                    # 创建客户结算周期记录
+                    cycle_record = CustomerSettlementCycle(
+                        project_id=safe_str(row[project_id_col]),  # 项目ID列
+                        production_line=safe_str(row[next(key for key, value in column_mapping.items() if value == 'production_line')]),  # 产线列
+                        month=safe_str(row[next(key for key, value in column_mapping.items() if value == 'month')]),  # 月份列
+                        data_type=sheet_name,  # 数据类型：生产或验收
+                        upload_file_id=uploaded_file.id
+                    )
+                    db.add(cycle_record)
+                    sheet_record_count += 1
+
+                total_record_count += sheet_record_count
+                print(f"Processed {sheet_record_count} records from sheet '{sheet_name}'")
+
+            # 更新文件记录
+            uploaded_file.processed = True
+            uploaded_file.processed_time = datetime.now()
+            uploaded_file.record_count = total_record_count
+            db.commit()
+
+            return FileUploadResponse(
+                success=True,
+                message=f"成功上传并解析 {total_record_count} 条客户结算周期记录",
+                file_id=uploaded_file.id,
+                records_count=total_record_count
+            )
+
+        except Exception as e:
+            # 如果解析失败，删除已上传的文件
+            if os.path.exists(file_path):
+                os.remove(file_path)
+            db.delete(uploaded_file)
+            db.commit()
+            import traceback
+            error_detail = f"Excel文件解析失败: {str(e)}\n{traceback.format_exc()}"
+            print(f"Upload error: {error_detail}")  # 添加控制台日志
+            raise HTTPException(status_code=400, detail=error_detail)
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"文件上传失败: {str(e)}")
+
+@app.get("/customer-settlement-cycle")
+async def get_customer_settlement_cycle(
+    project_id: Optional[str] = None,
+    production_line: Optional[str] = None,
+    month: Optional[str] = None,
+    data_type: Optional[str] = None,
+    file_id: Optional[int] = None,
+    page: int = 1,
+    size: int = 20,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取客户结算周期数据列表"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="只有管理员或负责人可以查看结算周期数据")
+
+    query = db.query(CustomerSettlementCycle)
+
+    # 应用筛选条件
+    if project_id:
+        query = query.filter(CustomerSettlementCycle.project_id.contains(project_id))
+    if production_line:
+        query = query.filter(CustomerSettlementCycle.production_line == production_line)
+    if month:
+        query = query.filter(CustomerSettlementCycle.month == month)
+    if data_type:
+        query = query.filter(CustomerSettlementCycle.data_type == data_type)
+    if file_id:
+        query = query.filter(CustomerSettlementCycle.upload_file_id == file_id)
+
+    # 计算总数
+    total = query.count()
+    
+    # 分页
+    skip = (page - 1) * size
+    records = query.offset(skip).limit(size).all()
+    
+    # 转换为响应格式
+    result = {
+        "items": [
+            {
+                "id": record.id,
+                "projectId": record.project_id,
+                "productionLine": record.production_line,
+                "month": record.month,
+                "dataType": record.data_type,
+                "createdAt": record.created_at
+            }
+            for record in records
+        ],
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": (total + size - 1) // size  # 总页数
+    }
+    
+    return result
+
+@app.get("/customer-settlement-cycle/filters")
+async def get_customer_settlement_cycle_filters(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取客户结算周期数据的筛选选项"""
+    if current_user.role not in [Role.ADMIN, Role.LEADER]:
+        raise HTTPException(status_code=403, detail="只有管理员或负责人可以查看筛选选项")
+
+    # 获取所有唯一的项目ID
+    project_ids = db.query(CustomerSettlementCycle.project_id).distinct().all()
+    project_ids = [pid[0] for pid in project_ids if pid[0]]
+    
+    # 获取所有唯一的产线
+    production_lines = db.query(CustomerSettlementCycle.production_line).distinct().all()
+    production_lines = [line[0] for line in production_lines if line[0]]
+    
+    # 获取所有唯一的月份
+    months = db.query(CustomerSettlementCycle.month).distinct().all()
+    months = [month[0] for month in months if month[0]]
+    
+    # 获取所有唯一的数据类型
+    data_types = db.query(CustomerSettlementCycle.data_type).distinct().all()
+    data_types = [dt[0] for dt in data_types if dt[0]]
+    
+    return {
+        "projectIds": sorted(project_ids),
+        "productionLines": sorted(production_lines),
+        "months": sorted(months),
+        "dataTypes": sorted(data_types)
+    }
 
 if __name__ == "__main__":
     import uvicorn

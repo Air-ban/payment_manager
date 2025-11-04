@@ -42,3 +42,47 @@ api.interceptors.response.use(
 )
 
 export default api
+
+// 公司结算数据相关API
+export const companySettlementApi = {
+  // 上传公司结算数据
+  uploadData: (formData) => {
+    return api.post('/upload-company-settlement-data', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data'
+      }
+    })
+  },
+
+  // 获取公司结算数据列表
+  getData: (params) => {
+    return api.get('/company-settlement-data', { params })
+  },
+
+  // 获取筛选选项
+  getFilters: () => {
+    return api.get('/company-settlement-data/filters')
+  }
+}
+
+// 客户结算周期相关API
+export const customerSettlementCycleApi = {
+  // 上传客户结算周期数据
+  uploadData: (formData) => {
+    return api.post('/upload-customer-settlement-cycle', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data'
+      }
+    })
+  },
+
+  // 获取客户结算周期数据列表
+  getData: (params) => {
+    return api.get('/customer-settlement-cycle', { params })
+  },
+
+  // 获取筛选选项
+  getFilters: () => {
+    return api.get('/customer-settlement-cycle/filters')
+  }
+}

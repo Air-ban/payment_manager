@@ -171,3 +171,34 @@ class AcceptanceData(Base):
 
     # 关联上传文件
     uploaded_file = relationship("UploadedFile")
+
+class CustomerSettlementCycle(Base):
+    __tablename__ = "customer_settlement_cycle"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(String, index=True)  # 项目ID (A列)
+    production_line = Column(String, index=True)  # 产线 (B列)
+    month = Column(String, index=True)  # 月份 (C列)
+    data_type = Column(String, index=True)  # 数据类型: "生产" 或 "验收"
+    upload_file_id = Column(Integer, ForeignKey("uploaded_files.id"))  # 关联上传的文件
+    created_at = Column(DateTime, default=datetime.now)
+
+    # 关联上传文件
+    uploaded_file = relationship("UploadedFile")
+
+class CompanySettlementData(Base):
+    __tablename__ = "company_settlement_data"
+
+    id = Column(Integer, primary_key=True, index=True)
+    settlement_period = Column(String, index=True)  # 结算周期 (A列)
+    department = Column(String, index=True)  # 部门 (B列)
+    production_line = Column(String)  # 产线 (C列)
+    project_id = Column(String, index=True)  # 项目ID (D列)
+    role = Column(String)  # 角色 (E列)
+    employee_name = Column(String, index=True)  # 姓名 (F列)
+    settlement_quantity = Column(Float)  # 结算量 (G列)
+    upload_file_id = Column(Integer, ForeignKey("uploaded_files.id"))  # 关联上传的文件
+    created_at = Column(DateTime, default=datetime.now)
+
+    # 关联上传文件
+    uploaded_file = relationship("UploadedFile")
