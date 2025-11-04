@@ -106,48 +106,66 @@
     <el-dialog
       v-model="dataDialogVisible"
       title="已上传的客户结算周期数据"
-      width="80%"
+      width="90%"
       :before-close="handleCloseDataDialog"
     >
       <div class="data-filters">
-        <el-form :inline="true" :model="filterForm" class="filter-form">
-          <el-form-item label="项目ID">
-            <el-input v-model="filterForm.projectId" placeholder="请输入项目ID" clearable />
-          </el-form-item>
-          <el-form-item label="产线">
-            <el-select v-model="filterForm.productionLine" placeholder="请选择产线" clearable>
-              <el-option
-                v-for="line in filterOptions.productionLines"
-                :key="line"
-                :label="line"
-                :value="line"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="月份">
-            <el-select v-model="filterForm.month" placeholder="请选择月份" clearable>
-              <el-option
-                v-for="month in filterOptions.months"
-                :key="month"
-                :label="month"
-                :value="month"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="数据类型">
-            <el-select v-model="filterForm.dataType" placeholder="请选择数据类型" clearable>
-              <el-option
-                v-for="type in filterOptions.dataTypes"
-                :key="type"
-                :label="type"
-                :value="type"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item>
-            <el-button type="primary" @click="fetchSettlementData">查询</el-button>
-            <el-button @click="resetFilter">重置</el-button>
-          </el-form-item>
+        <el-form :model="filterForm" class="filter-form">
+          <el-row :gutter="20">
+            <el-col :span="6">
+              <el-form-item label="项目ID">
+                <el-input v-model="filterForm.projectId" placeholder="请输入项目ID" clearable style="width: 100%" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="6">
+              <el-form-item label="产线">
+                <el-select v-model="filterForm.productionLine" placeholder="请选择产线" clearable style="width: 100%">
+                  <el-option
+                    v-for="line in filterOptions.productionLines"
+                    :key="line"
+                    :label="line"
+                    :value="line"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="5">
+              <el-form-item label="月份">
+                <el-select v-model="filterForm.month" placeholder="请选择月份" clearable style="width: 100%">
+                  <el-option
+                    v-for="month in filterOptions.months"
+                    :key="month"
+                    :label="month"
+                    :value="month"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="5">
+              <el-form-item label="数据类型">
+                <el-select v-model="filterForm.dataType" placeholder="请选择数据类型" clearable style="width: 100%">
+                  <el-option
+                    v-for="type in filterOptions.dataTypes"
+                    :key="type"
+                    :label="type"
+                    :value="type"
+                  />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="2">
+              <el-form-item label=" ">
+                <el-button type="primary" @click="fetchSettlementData">查询</el-button>
+              </el-form-item>
+            </el-col>
+          </el-row>
+          <el-row>
+            <el-col :span="24">
+              <el-form-item>
+                <el-button @click="resetFilter">重置</el-button>
+              </el-form-item>
+            </el-col>
+          </el-row>
         </el-form>
       </div>
       
@@ -374,13 +392,15 @@ const handleExceed = () => {
 // 查看已上传数据
 const viewUploadedData = () => {
   dataDialogVisible.value = true
-  fetchSettlementData()
+  fetchFilterOptions() // 先加载筛选选项
+  fetchSettlementData() // 再加载数据
 }
 
 // 获取筛选选项
 const fetchFilterOptions = async () => {
   try {
     const response = await customerSettlementCycleApi.getFilters()
+    console.log('筛选选项API响应:', response.data) // 添加调试信息
     if (response.data) {
       filterOptions.value = {
         projectIds: response.data.projectIds || [],
@@ -388,6 +408,7 @@ const fetchFilterOptions = async () => {
         months: response.data.months || [],
         dataTypes: response.data.dataTypes || []
       }
+      console.log('筛选选项已更新:', filterOptions.value) // 添加调试信息
     }
   } catch (error) {
     console.error('获取筛选选项失败:', error)
@@ -416,13 +437,16 @@ const fetchSettlementData = async () => {
     })
     
     const response = await customerSettlementCycleApi.getData(params)
-    
+    console.log('结算数据API响应:', response.data) // 添加调试信息
+
     if (response.data && response.data.items) {
       settlementData.value = response.data.items
       totalItems.value = response.data.total || 0
+      console.log('结算数据已加载:', settlementData.value.length, '条记录') // 添加调试信息
     } else {
       settlementData.value = []
       totalItems.value = 0
+      console.log('没有找到结算数据') // 添加调试信息
     }
   } catch (error) {
     console.error('获取结算数据失败:', error)
@@ -524,13 +548,24 @@ const formatDateTime = (dateTime) => {
 }
 
 .data-filters {
-  margin-bottom: 15px;
+  margin-bottom: 20px;
+  padding: 15px;
+  background-color: #f8f9fa;
+  border-radius: 6px;
+  border: 1px solid #e9ecef;
 }
 
 .filter-form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  width: 100%;
+}
+
+.filter-form .el-form-item {
+  margin-bottom: 0;
+}
+
+.filter-form .el-form-item__label {
+  font-weight: 500;
+  color: #495057;
 }
 
 .data-table-container {
