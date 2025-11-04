@@ -12,6 +12,7 @@ from io import BytesIO
 from sqlalchemy import func
 import os
 import uuid
+from pydantic import BaseModel
 
 from database import get_db
 from models import User, SalaryRecord, Project, Department, SystemSettings, Role, EmployeeLevelRate, UploadedFile, CustomerTaskRecord, AcceptanceData, CompanySettlementData, CustomerSettlementCycle
@@ -2946,6 +2947,364 @@ async def get_customer_settlement_cycle_filters(
         "productionLines": sorted(production_lines),
         "months": sorted(months),
         "dataTypes": sorted(data_types)
+    }
+
+# 数据管理API端点
+class DataTypeRequest(BaseModel):
+    data_type: str  # 数据类型：salary_records, projects, customer_task_records, acceptance_data, company_settlement_data, customer_settlement_cycle
+
+class BatchDeleteRequest(BaseModel):
+    data_type: str
+    record_ids: List[int]  # 要删除的记录ID列表
+
+class DataStatsResponse(BaseModel):
+    data_type: str
+    table_name: str
+    total_records: int
+    oldest_record: Optional[str]
+    newest_record: Optional[str]
+    file_count: int  # 关联的文件数量
+
+@app.post("/data-management/stats")
+async def get_data_stats(
+    request: DataTypeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取指定数据类型的统计信息"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看数据统计")
+
+    data_type = request.data_type
+    stats = []
+
+    # 定义各种数据类型的映射
+    data_mappings = {
+        "salary_records": {
+            "model": SalaryRecord,
+            "table_name": "薪资记录",
+            "file_field": None  # 薪资记录没有upload_file_id字段
+        },
+        "projects": {
+            "model": Project,
+            "table_name": "项目",
+            "file_field": None
+        },
+        "customer_task_records": {
+            "model": CustomerTaskRecord,
+            "table_name": "客户任务记录",
+            "file_field": "upload_file_id"
+        },
+        "acceptance_data": {
+            "model": AcceptanceData,
+            "table_name": "验收数据",
+            "file_field": "upload_file_id"
+        },
+        "company_settlement_data": {
+            "model": CompanySettlementData,
+            "table_name": "公司结算数据",
+            "file_field": "upload_file_id"
+        },
+        "customer_settlement_cycle": {
+            "model": CustomerSettlementCycle,
+            "table_name": "客户结算周期",
+            "file_field": "upload_file_id"
+        }
+    }
+
+    # 如果指定了特定数据类型
+    if data_type in data_mappings:
+        mapping = data_mappings[data_type]
+        model = mapping["model"]
+
+        # 获取总记录数
+        total_records = db.query(model).count()
+
+        # 获取最早和最晚记录时间
+        if hasattr(model, 'created_at'):
+            oldest = db.query(model).order_by(model.created_at.asc()).first()
+            newest = db.query(model).order_by(model.created_at.desc()).first()
+            oldest_record = oldest.created_at.strftime('%Y-%m-%d %H:%M:%S') if oldest else None
+            newest_record = newest.created_at.strftime('%Y-%m-%d %H:%M:%S') if newest else None
+        else:
+            oldest_record = newest_record = None
+
+        # 获取关联文件数量
+        file_count = 0
+        if mapping["file_field"]:
+            file_ids = db.query(getattr(model, mapping["file_field"])).distinct().all()
+            file_ids = [fid[0] for fid in file_ids if fid[0]]
+            file_count = len(file_ids)
+
+        stats.append(DataStatsResponse(
+            data_type=data_type,
+            table_name=mapping["table_name"],
+            total_records=total_records,
+            oldest_record=oldest_record,
+            newest_record=newest_record,
+            file_count=file_count
+        ))
+    else:
+        # 获取所有数据类型的统计信息
+        for dtype, mapping in data_mappings.items():
+            model = mapping["model"]
+
+            # 获取总记录数
+            total_records = db.query(model).count()
+
+            # 获取最早和最晚记录时间
+            if hasattr(model, 'created_at'):
+                oldest = db.query(model).order_by(model.created_at.asc()).first()
+                newest = db.query(model).order_by(model.created_at.desc()).first()
+                oldest_record = oldest.created_at.strftime('%Y-%m-%d %H:%M:%S') if oldest else None
+                newest_record = newest.created_at.strftime('%Y-%m-%d %H:%M:%S') if newest else None
+            else:
+                oldest_record = newest_record = None
+
+            # 获取关联文件数量
+            file_count = 0
+            if mapping["file_field"]:
+                file_ids = db.query(getattr(model, mapping["file_field"])).distinct().all()
+                file_ids = [fid[0] for fid in file_ids if fid[0]]
+                file_count = len(file_ids)
+
+            stats.append(DataStatsResponse(
+                data_type=dtype,
+                table_name=mapping["table_name"],
+                total_records=total_records,
+                oldest_record=oldest_record,
+                newest_record=newest_record,
+                file_count=file_count
+            ))
+
+    return {"stats": stats}
+
+@app.post("/data-management/batch-delete")
+async def batch_delete_records(
+    request: BatchDeleteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """批量删除指定数据类型的记录"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以删除数据")
+
+    data_type = request.data_type
+    record_ids = request.record_ids
+
+    if not record_ids:
+        raise HTTPException(status_code=400, detail="请提供要删除的记录ID")
+
+    # 定义各种数据类型的映射
+    data_mappings = {
+        "salary_records": SalaryRecord,
+        "projects": Project,
+        "customer_task_records": CustomerTaskRecord,
+        "acceptance_data": AcceptanceData,
+        "company_settlement_data": CompanySettlementData,
+        "customer_settlement_cycle": CustomerSettlementCycle
+    }
+
+    if data_type not in data_mappings:
+        raise HTTPException(status_code=400, detail=f"不支持的数据类型: {data_type}")
+
+    model = data_mappings[data_type]
+
+    try:
+        # 批量删除记录
+        deleted_count = db.query(model).filter(model.id.in_(record_ids)).delete(synchronize_session=False)
+        db.commit()
+
+        return {
+            "message": f"成功删除 {deleted_count} 条记录",
+            "deleted_count": deleted_count,
+            "data_type": data_type
+        }
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"删除失败: {str(e)}")
+
+class ClearAllRequest(BaseModel):
+    data_type: str
+    confirm: bool = False
+
+@app.post("/data-management/clear-all")
+async def clear_all_data(
+    request: ClearAllRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """清空指定数据类型的所有数据"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以清空数据")
+
+    if not request.confirm:
+        raise HTTPException(status_code=400, detail="请确认要清空数据")
+
+    data_type = request.data_type
+
+    # 定义各种数据类型的映射
+    data_mappings = {
+        "salary_records": {"model": SalaryRecord, "table": "薪资记录"},
+        "projects": {"model": Project, "table": "项目"},
+        "customer_task_records": {"model": CustomerTaskRecord, "table": "客户任务记录"},
+        "acceptance_data": {"model": AcceptanceData, "table": "验收数据"},
+        "company_settlement_data": {"model": CompanySettlementData, "table": "公司结算数据"},
+        "customer_settlement_cycle": {"model": CustomerSettlementCycle, "table": "客户结算周期"}
+    }
+
+    if data_type not in data_mappings:
+        raise HTTPException(status_code=400, detail=f"不支持的数据类型: {data_type}")
+
+    model = data_mappings[data_type]["model"]
+    table_name = data_mappings[data_type]["table"]
+
+    try:
+        # 获取删除前的记录数
+        total_records = db.query(model).count()
+
+        # 删除所有记录
+        db.query(model).delete()
+        db.commit()
+
+        return {
+            "message": f"成功清空 {table_name} 的所有数据",
+            "deleted_count": total_records,
+            "data_type": data_type,
+            "table_name": table_name
+        }
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"清空失败: {str(e)}")
+
+@app.get("/data-management/records")
+async def get_data_records(
+    data_type: str,
+    page: int = 1,
+    size: int = 20,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """获取指定数据类型的记录列表"""
+    if current_user.role != Role.ADMIN:
+        raise HTTPException(status_code=403, detail="只有管理员可以查看数据记录")
+
+    # 定义各种数据类型的映射
+    data_mappings = {
+        "salary_records": {
+            "model": SalaryRecord,
+            "table_name": "薪资记录"
+        },
+        "projects": {
+            "model": Project,
+            "table_name": "项目"
+        },
+        "customer_task_records": {
+            "model": CustomerTaskRecord,
+            "table_name": "客户任务记录"
+        },
+        "acceptance_data": {
+            "model": AcceptanceData,
+            "table_name": "验收数据"
+        },
+        "company_settlement_data": {
+            "model": CompanySettlementData,
+            "table_name": "公司结算数据"
+        },
+        "customer_settlement_cycle": {
+            "model": CustomerSettlementCycle,
+            "table_name": "客户结算周期"
+        }
+    }
+
+    if data_type not in data_mappings:
+        raise HTTPException(status_code=400, detail=f"不支持的数据类型: {data_type}")
+
+    model = data_mappings[data_type]["model"]
+    table_name = data_mappings[data_type]["table_name"]
+
+    # 计算总数
+    total = db.query(model).count()
+
+    # 分页查询
+    skip = (page - 1) * size
+    records = db.query(model).offset(skip).limit(size).all()
+
+    # 将记录转换为字典格式
+    items = []
+    for record in records:
+        item = {"id": record.id}
+
+        # 根据不同的模型添加不同的字段
+        if data_type == "salary_records":
+            item.update({
+                "period": record.period,
+                "department": record.department,
+                "project": record.project,
+                "employeeName": record.employee_name,
+                "finalSalary": record.final_salary,
+                "createdAt": record.created_at
+            })
+        elif data_type == "projects":
+            item.update({
+                "period": record.period,
+                "firstLevelProject": record.first_level_project,
+                "workItemName": record.work_item_name,
+                "client": record.client,
+                "role": record.role,
+                "unitPrice": record.unit_price,
+                "createdAt": record.created_at
+            })
+        elif data_type == "customer_task_records":
+            item.update({
+                "taskCode": record.task_code,
+                "projectId": record.project_id,
+                "productionLine": record.production_line,
+                "sampleCount": record.sample_count,
+                "roleName": record.role_name,
+                "worker": record.worker,
+                "createdAt": record.created_at
+            })
+        elif data_type == "acceptance_data":
+            item.update({
+                "settlementPeriod": record.settlement_period,
+                "project": record.project,
+                "taskId": record.task_id,
+                "role": record.role,
+                "employeeName": record.employee_name,
+                "settlementQuantity": record.settlement_quantity,
+                "createdAt": record.created_at
+            })
+        elif data_type == "company_settlement_data":
+            item.update({
+                "settlementPeriod": record.settlement_period,
+                "department": record.department,
+                "productionLine": record.production_line,
+                "projectId": record.project_id,
+                "role": record.role,
+                "employeeName": record.employee_name,
+                "settlementQuantity": record.settlement_quantity,
+                "createdAt": record.created_at
+            })
+        elif data_type == "customer_settlement_cycle":
+            item.update({
+                "projectId": record.project_id,
+                "productionLine": record.production_line,
+                "month": record.month,
+                "dataType": record.data_type,
+                "createdAt": record.created_at
+            })
+
+        items.append(item)
+
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": (total + size - 1) // size,
+        "table_name": table_name,
+        "data_type": data_type
     }
 
 if __name__ == "__main__":

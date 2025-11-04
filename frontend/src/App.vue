@@ -83,6 +83,10 @@
             <el-icon><Download /></el-icon>
             <span>汇总下载</span>
           </el-menu-item>
+          <el-menu-item index="/data-management" v-if="userStore.userInfo?.role === 'admin'">
+            <el-icon><FolderOpened /></el-icon>
+            <span>数据管理</span>
+          </el-menu-item>
         </el-menu>
       </el-aside>
       <el-main :style="{ marginLeft: userStore.isAuthenticated && $route.path !== '/login' ? '200px' : '0' }">
@@ -95,7 +99,7 @@
 <script setup>
 import { useUserStore } from './stores/user'
 import { useRouter } from 'vue-router'
-import { SwitchButton, DataAnalysis, Upload, Document, Setting, User, Download, OfficeBuilding, Clock, Tools, Files, Connection, Calendar } from '@element-plus/icons-vue'
+import { SwitchButton, DataAnalysis, Upload, Document, Setting, User, Download, OfficeBuilding, Clock, Tools, Files, Connection, Calendar, FolderOpened } from '@element-plus/icons-vue'
 import { onMounted } from 'vue'
 
 const userStore = useUserStore()

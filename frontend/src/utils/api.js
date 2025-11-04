@@ -86,3 +86,32 @@ export const customerSettlementCycleApi = {
     return api.get('/customer-settlement-cycle/filters')
   }
 }
+
+// 数据管理相关API
+export const dataManagementApi = {
+  // 获取数据统计信息
+  getStats: (dataType) => {
+    return api.post('/data-management/stats', { data_type: dataType })
+  },
+
+  // 获取数据记录列表
+  getRecords: (params) => {
+    return api.get('/data-management/records', { params })
+  },
+
+  // 批量删除记录
+  batchDelete: (dataType, recordIds) => {
+    return api.post('/data-management/batch-delete', {
+      data_type: dataType,
+      record_ids: recordIds
+    })
+  },
+
+  // 清空所有数据
+  clearAll: (dataType) => {
+    return api.post('/data-management/clear-all', {
+      data_type: dataType,
+      confirm: true
+    })
+  }
+}

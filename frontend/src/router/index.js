@@ -56,6 +56,12 @@ const routes = [
     meta: { requiresAuth: true, requiresAdmin: true }
   },
   {
+    path: '/data-management',
+    name: 'DataManagement',
+    component: () => import('../views/DataManagement.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true }
+  },
+  {
     path: '/pending-records',
     name: 'PendingRecords',
     component: () => import('../views/PendingRecords.vue'),
